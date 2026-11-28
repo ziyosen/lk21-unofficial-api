@@ -675,6 +675,7 @@ async function playMovie(slug){
     if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
     const srcDirect=j.direct||null, srcProxy=j.hls; let useDirect=false;
     const startSrc=(u)=>{
+      if(/\.mp4(\?|$)/i.test(u)){v.src=u;v.play().catch(()=>{});return}
       if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=u;v.play().catch(()=>{})}
       else if(window.Hls&&Hls.isSupported()){
         if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}

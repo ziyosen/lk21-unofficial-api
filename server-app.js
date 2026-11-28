@@ -41,6 +41,12 @@ function hlsUrl(fileUrl) {
     return HLS_PUBLIC_BASE ? HLS_PUBLIC_BASE + path : path;
 }
 
+// Jenis stream dari URL: 'mp4' (progressive, vidara streamix.so) atau 'hls'.
+// Vidara kadang kembalikan MP4, bukan m3u8 — player harus putar native.
+function streamKind(fileUrl) {
+    return /\.mp4(\?|$)/i.test(fileUrl || '') ? 'mp4' : 'hls';
+}
+
 // Jalur baru (tema lk21official.website): sharer.link 540.php -> m3u8 langsung.
 // POST movie=<slug> dgn Referer; balas JSON {success, player, data:[{file,label,type}]}.
 async function sharerHls(slug) {
@@ -60,7 +66,7 @@ async function sharerHls(slug) {
     });
     const j = await resp.json();
     if (!j || !j.success || !Array.isArray(j.data) || !j.data.length) return null;
-    const cands = j.data.filter(function (x) { return x && x.file && /\.m3u8(\?|$)/.test(x.file); });
+    const cands = j.data.filter(function (x) { return x && x.file && /\.(m3u8|mp4)(\?|$)/i.test(x.file); });
     if (!cands.length) return null;
     const src = cands.find(function (x) { return /540/.test(x.label || ""); }) || cands[0];
     if (!src || !src.file) return null;
@@ -87,7 +93,7 @@ async function vidaraHls(filecode) {
                 body: JSON.stringify({ filecode: filecode, device: "web", codecs: [] })
             });
             const j = await resp.json();
-            if (j && j.streaming_url && /\.m3u8/.test(j.streaming_url)) {
+            if (j && j.streaming_url && /\.(m3u8|mp4)(\?|$)/i.test(j.streaming_url)) {
                 allowDynamicHost(j.streaming_url);
                 return j.streaming_url;
             }
@@ -250,7 +256,7 @@ async function resolveMoviePlay(slug) {
                     if (!poster) poster = $p("meta[property=\"og:image\"]").attr("content") || null;
                 } catch (e) {}
                 warmPlayCache(sh.file); // head start: panaskan segmen sebelum player minta
-                return { code: 200, body: { status: true, title: title, poster: poster, hls: hlsUrl(sh.file), direct: sh.file } };
+                return { code: 200, body: { status: true, title: title, poster: poster, hls: hlsUrl(sh.file), direct: sh.file, kind: streamKind(sh.file) } };
             }
         } catch (e) { /* lanjut ke jalur lama */ }
         // Episode series (lk21asia): player muvipro AJAX -> vidara.to -> m3u8
@@ -269,7 +275,7 @@ async function resolveMoviePlay(slug) {
                 }
                 if (ep && ep.file) {
                     warmPlayCache(ep.file); // head start: panaskan segmen sebelum player minta
-                    return { code: 200, body: { status: true, title: ep.title || slug, poster: ep.poster || null, hls: hlsUrl(ep.file), direct: ep.file } };
+                    return { code: 200, body: { status: true, title: ep.title || slug, poster: ep.poster || null, hls: hlsUrl(ep.file), direct: ep.file, kind: streamKind(ep.file) } };
                 }
             } catch (e) { /* lanjut ke jalur lama */ }
         }
@@ -481,8 +487,10 @@ function segWarmAhead(list, idx, n) {
 // Master playlist (vidara: 1 varian) diikuti ke varian dulu.
 async function warmPlayCache(fileUrl) {
     try {
+        // MP4 progressive: tidak ada segmen playlist untuk dipanaskan.
+        if (/\.mp4(\?|$)/i.test(fileUrl || '')) return;
         let h; try { h = new URL(fileUrl).hostname; } catch { return; }
-        const ref = (/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : "https://playcdn.de/"));
+        const ref = (/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : ((/s1q2105\.com$/.test(h) || /streamix\.so$/.test(h)) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : "https://playcdn.de/"));
         const r = await fetch(fileUrl, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref } });
         if (!r.ok) return;
         const txt = await r.text();
@@ -539,10 +547,14 @@ app.get("/hls", async (req, res) => {
     let h; try { h = new URL(u).hostname; } catch { return res.status(400).end("bad url"); }
     // CDN rotasi sumber memakai pola <hewan>.<brand>.xyz (duck/bunny/cat/... × qornexia/blaytoro/...)
     // + byse/SprintCDN: edge*.sprintcdn.owphbf24.com (resolver bysesayeveum, HLS 1080p).
-    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
+    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
     const ref = (/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : "https://playcdn.de/"));
     try {
         const r = await fetch(u, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref } });
+        // Upstream gagal (mis. streamix.so 521) -> JANGAN pipe halaman error HTML
+        // sebagai video 200 (false success). Teruskan statusnya supaya player
+        // bisa fallback ke sumber lain (direct / server berikutnya).
+        if (!r.ok) return res.status(502).end("upstream " + r.status);
         const ct = r.headers.get("content-type") || "";
         if (u.includes(".m3u8") || ct.includes("mpegurl")) {
             let txt = await r.text();
@@ -614,7 +626,8 @@ app.get("/hls", async (req, res) => {
         // CDN kadang salah label segmen TS (image/x-pict, font/woff, ...) — paksa
         // video/mp2t bila tipenya bukan media, biar player HP ketat tetap terima
         const isMedia = /^(video|audio)\//.test(ctUp) || ctUp.includes("octet-stream");
-        res.set("Content-Type", isMedia ? ctUp : "video/mp2t");
+        const fallbackCt = /\.mp4(\?|$)/i.test(u) ? "video/mp4" : "video/mp2t";
+        res.set("Content-Type", isMedia ? ctUp : fallbackCt);
         res.set("Cache-Control", "public, max-age=86400");
         const reader = r.body.getReader();
         req.on("close", () => reader.cancel().catch(()=>{}));
@@ -884,7 +897,7 @@ app.get("/series/:slug/stream", async (req, res) => {
                     return res.json({ status: true, developers: Developers, result: {
                         slug: slug, season: parseInt(m[1], 10), episode: parseInt(m[2], 10),
                         title: slug, poster: sh.poster || null,
-                        hls: hlsUrl(sh.file), direct: sh.file
+                        hls: hlsUrl(sh.file), direct: sh.file, kind: streamKind(sh.file)
                     }});
                 }
             } catch (e) { /* lanjut ke jalur lama */ }
@@ -896,7 +909,7 @@ app.get("/series/:slug/stream", async (req, res) => {
                     return res.json({ status: true, developers: Developers, result: {
                         slug: slug, season: parseInt(m[1], 10), episode: parseInt(m[2], 10),
                         title: ep.title || slug, poster: ep.poster || null,
-                        hls: hlsUrl(ep.file), direct: ep.file
+                        hls: hlsUrl(ep.file), direct: ep.file, kind: streamKind(ep.file)
                     }});
                 }
             } catch (e) { /* lanjut ke jalur lama */ }
