@@ -613,7 +613,7 @@ async function openDetail(slug){
         <button onclick="reportCurrent()" aria-label="Laporkan masalah"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h13l-2.5 4L18 12H5" fill="currentColor" stroke="none"/></svg> Reports</button>
         <button onclick="openTrailer()" aria-label="Trailer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z" fill="currentColor"/></svg> Trailer</button>
       </div>
-      <button class="playerbar" onclick="playMovie('${esc(playSlug)}')" aria-label="Ganti player / muat ulang player">${ICO.monitorPlay}<span>GANTI PLAYER P2P</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      <button class="playerbar" onclick="playMovie('${esc(playSlug)}')" aria-label="Ganti player / muat ulang player">${ICO.monitorPlay}<span>MUAT ULANG PLAYER</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
       <div class="vstatus" id="vstatus" style="padding:0 16px 12px;background:#050507"></div>
     </div>
     <div class="detailbody">
@@ -673,18 +673,21 @@ async function playMovie(slug){
     const j=await jget(`/movies/${slug}/play`);
     st.textContent='▶ '+(j.title||'');
     if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
-    const srcDirect=j.direct||null, srcProxy=j.hls; let useDirect=false;
+    const srcDirect=j.direct||null, srcProxy=j.hls;
+    const HLS_CFG={maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000};
+    window.__playRetry=window.__playRetry||0;
     const startSrc=(u)=>{
       if(/\.mp4(\?|$)/i.test(u)){v.src=u;v.play().catch(()=>{});return}
       if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=u;v.play().catch(()=>{})}
       else if(window.Hls&&Hls.isSupported()){
         if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
-        hlsInst=new Hls({maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6});
+        hlsInst=new Hls(HLS_CFG);
         hlsInst.loadSource(u);hlsInst.attachMedia(v);
         hlsInst.on(Hls.Events.MANIFEST_PARSED,()=>v.play().catch(()=>{}));
         hlsInst.on(Hls.Events.ERROR,(_,d)=>{
-          if(d.fatal&&!useDirect&&srcDirect&&u!==srcDirect){useDirect=true;st.textContent='Coba langsung...';startSrc(srcDirect);}
-          else if(d.fatal)st.textContent='Sumber bermasalah — klik Putar lagi atau coba judul lain.';
+          if(!d.fatal)return;
+          if(window.__playRetry<2&&u===srcProxy){window.__playRetry++;st.textContent='Koneksi kurang stabil — ambil sumber baru...';setTimeout(()=>playMovie(slug),800);}
+          else st.textContent='Sumber bermasalah — klik Putar lagi atau coba judul lain.';
         });
       }else st.textContent='Browser ini tidak mendukung pemutar HLS';
     };
