@@ -260,7 +260,28 @@ const https = require("https");
 // (>45 dtk, 0 byte) karena rantai sharer/ambil/gdframe/videonode tidak punya
 // batas keseluruhan. resolveMoviePlay mengembalikan { code, body } (tidak
 // menulis res langsung) supaya race deadline bisa menang tanpa double-response.
-const PLAY_DEADLINE_MS = 15000;
+const PLAY_DEADLINE_MS = 30000;
+
+// Cache hasil resolve /play (2026-12-02): film vidara-only butuh ~14 dtk
+// untuk resolve (lk21asia -> admin-ajax -> vidara /api/stream, sekuensial).
+// Token vidara terbukti masih valid setelah ~5 mnt (dan umumnya berjam-jam),
+// jadi simpan hasil resolve sukses selama 30 mnt — pemutaran ulang film
+// yang sama jadi instan. Hanya cache 200; 404 tidak di-cache (player film
+// bisa muncul belakangan). ?fresh=1 memaksa resolve baru.
+const PLAY_CACHE_TTL_MS = 30 * 60 * 1000;
+const PLAY_CACHE_MAX = 500;
+const playCache = new Map(); // slug -> { out, ts }
+function playCacheGet(slug) {
+    const e = playCache.get(slug);
+    if (!e) return null;
+    if (Date.now() - e.ts > PLAY_CACHE_TTL_MS) { playCache.delete(slug); return null; }
+    return e.out;
+}
+function playCacheSet(slug, out) {
+    if (!out || out.code !== 200) return;
+    if (playCache.size >= PLAY_CACHE_MAX) { const k = playCache.keys().next().value; playCache.delete(k); }
+    playCache.set(slug, { out: out, ts: Date.now() });
+}
 
 /* Fallback series: slug yang ternyata serial TV (bukan film) — katalog
    mencampur keduanya. Ambil episode pertama via getEpisode lalu resolve
@@ -275,29 +296,34 @@ async function seriesFallbackPlay(slug) {
             for (const e of list) eps.push(e);
         }
         if (!eps.length) return null;
-        const epSlug = eps[0].label || eps[0].slug;
-        if (!epSlug) return null;
-        let ep = null;
-        try { ep = await sharerHls(epSlug); } catch (e) {}
-        if (!ep || !ep.file) {
-            try { ep = await episodeHls(epSlug); } catch (e) {}
+        // Episode 1 kadang mati (mis. streamix down) padahal episode berikut
+        // hidup — coba sampai 3 episode pertama, pakai yang pertama berhasil.
+        for (const epItem of eps.slice(0, 3)) {
+            const epSlug = epItem.label || epItem.slug;
+            if (!epSlug) continue;
+            let ep = null;
+            try { ep = await sharerHls(epSlug); } catch (e) {}
+            if (!ep || !ep.file) {
+                try { ep = await episodeHls(epSlug); } catch (e) {}
+            }
+            if (!ep || !ep.file) continue;
+            warmPlayCache(ep.file); // head start: panaskan segmen sebelum player minta
+            return {
+                code: 200,
+                body: {
+                    status: true,
+                    title: detail.title || slug,
+                    poster: detail.image || null,
+                    hls: hlsUrl(ep.file),
+                    direct: ep.file,
+                    kind: streamKind(ep.file),
+                    is_series: true,
+                    episode: epSlug,
+                    episode_title: epItem.judul || null,
+                },
+            };
         }
-        if (!ep || !ep.file) return null;
-        warmPlayCache(ep.file); // head start: panaskan segmen sebelum player minta
-        return {
-            code: 200,
-            body: {
-                status: true,
-                title: detail.title || slug,
-                poster: detail.image || null,
-                hls: hlsUrl(ep.file),
-                direct: ep.file,
-                kind: streamKind(ep.file),
-                is_series: true,
-                episode: epSlug,
-                episode_title: eps[0].judul || null,
-            },
-        };
+        return null;
     } catch (e) { return null; }
 }
 
@@ -462,10 +488,22 @@ async function resolveMoviePlay(slug) {
 }
 
 app.get("/movies/:slug/play", async (req, res) => {
+    const slug = req.params.slug;
+    if (!req.query.fresh) {
+        const hit = playCacheGet(slug);
+        if (hit) {
+            // Panaskan lagi segmen + daftarkan host dinamis (fire-and-forget),
+            // supaya segmen pertama langsung HIT saat player minta.
+            const u = hit.body && (hit.body.direct || hit.body.hls_final);
+            if (u) warmPlayCache(u);
+            return res.status(hit.code).json(hit.body);
+        }
+    }
     const out = await Promise.race([
-        resolveMoviePlay(req.params.slug),
+        resolveMoviePlay(slug),
         new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), PLAY_DEADLINE_MS))
     ]);
+    playCacheSet(slug, out);
     return res.status(out.code).json(out.body);
 });
 
@@ -511,6 +549,24 @@ const segCache = new Map(); // url -> {buf, ct, ts}
 let segCacheBytes = 0;
 const segInflight = new Set(); // url yang sedang di-prefetch
 const segIndex = new Map(); // segUrl -> {list, idx}
+
+// Cache teks m3u8 (2026-12-02): master + variant vidara masing-masing
+// ~3-4 dtk dari upstream. Playlist VOD statis; varian di dalam master
+// TANPA token, jadi teks yang sudah di-rewrite aman di-cache singkat.
+// Key = URL lengkap (termasuk token) — token berbeda = entri berbeda.
+const M3U8_CACHE_TTL_MS = 5 * 60 * 1000;
+const M3U8_CACHE_MAX = 100;
+const m3u8Cache = new Map(); // url -> { txt, segList, ts }
+function m3u8CacheGet(url) {
+    const e = m3u8Cache.get(url);
+    if (!e) return null;
+    if (Date.now() - e.ts > M3U8_CACHE_TTL_MS) { m3u8Cache.delete(url); return null; }
+    return e;
+}
+function m3u8CacheSet(url, txt, segList) {
+    if (m3u8Cache.size >= M3U8_CACHE_MAX) { const k = m3u8Cache.keys().next().value; m3u8Cache.delete(k); }
+    m3u8Cache.set(url, { txt: txt, segList: segList, ts: Date.now() });
+}
 function segCachePrune() {
     while ((segCache.size > SEG_CACHE_MAX_ENTRIES || segCacheBytes > SEG_CACHE_MAX_BYTES) && segCache.size) {
         const k = segCache.keys().next().value;
@@ -623,6 +679,18 @@ app.get("/hls", async (req, res) => {
     // + byse/SprintCDN: edge*.sprintcdn.owphbf24.com (resolver bysesayeveum, HLS 1080p).
     if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
     const ref = (/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : "https://playcdn.de/"));
+    // m3u8 dari cache (playlist VOD statis, TTL 5 mnt) — hemat ~3-4 dtk
+    // per playlist. Tetap panaskan 6 segmen pertama dari segList tersimpan.
+    if (u.includes(".m3u8")) {
+        const mhit = m3u8CacheGet(u);
+        if (mhit) {
+            if (mhit.segList && mhit.segList.length) segWarmAhead(mhit.segList, -1, 6);
+            res.set("Content-Type", "application/vnd.apple.mpegurl");
+            res.set("Cache-Control", "no-store");
+            res.set("X-Zona-Cache", "HIT-m3u8");
+            return res.send(mhit.txt);
+        }
+    }
     try {
         const r = await fetch(u, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref } });
         // Upstream gagal (mis. streamix.so 521) -> JANGAN pipe halaman error HTML
@@ -658,8 +726,10 @@ app.get("/hls", async (req, res) => {
                 if (segIndex.size > 20000) { for (const k of segIndex.keys()) { segIndex.delete(k); if (segIndex.size <= 15000) break; } }
                 segWarmAhead(segList, -1, 6); // panaskan 6 segmen pertama playlist
             }
+            m3u8CacheSet(u, txt, segList);
             res.set("Content-Type", "application/vnd.apple.mpegurl");
             res.set("Cache-Control", "no-store");
+            res.set("X-Zona-Cache", "MISS-m3u8");
             return res.send(txt);
         }
         // segmen binary → pipe response fetch #1 langsung (JANGAN fetch ulang:
