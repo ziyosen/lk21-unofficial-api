@@ -31,12 +31,21 @@ function parseListing($) {
             || elx.find("h2.grid-title span").text().trim()
             || elx.find("h2.grid-title a").text().trim()
             || "N/A";
-        const rating = elx.find("span[itemprop=ratingValue]").text().trim()
+        let rating = elx.find("span[itemprop=ratingValue]").text().trim()
             || elx.find(".grid-meta .rating").text().trim().replace(/[^\d.]/g, "")
             || "N/A";
-        const quality = elx.find("span.label").text().trim()
+        if (rating === "N/A") {
+            const rtxt = elx.find(".gmr-rating-item").text().trim();
+            const rm = rtxt.match(/[\d.]+/);
+            if (rm) rating = rm[0];
+        }
+        let quality = elx.find("span.label").text().trim()
             || elx.find(".grid-meta .quality").text().trim()
             || "N/A";
+        if (quality === "N/A") {
+            const q = elx.find(".gmr-quality-item").text().trim();
+            if (q) quality = q;
+        }
         let year = elx.find("span.year").text().trim() || "";
         if (!year) {
             const ym = title.match(/\((\d{4})\)/);
@@ -45,12 +54,20 @@ function parseListing($) {
         const duration = elx.find("span.duration").text().trim()
             || elx.find(".grid-meta .duration").text().trim()
             || "N/A";
-        const genre = elx.find("div.genre").text().trim()
+        let genre = elx.find("div.genre").text().trim()
             || elx.find(".grid-categories a").first().text().trim()
             || "N/A";
+        if (genre === "N/A") {
+            const g = elx.find(".gmr-movie-on a[rel='category tag']").first().text().trim();
+            if (g) genre = g;
+        }
         const link = elx.find("figure > a").attr("href") || elx.find("a[itemprop=url]").attr("href") || "";
         const slug = link ? link.split("/").filter(Boolean).pop() : "N/A";
-        movies.push({ slug, title: cleanTitle(title, slug), year, rating, quality, duration, genre, images });
+        const posttype = elx.find(".gmr-posttype-item").text().trim();
+        const numbeps = elx.find(".gmr-numbeps span").text().trim();
+        const is_series = /tv/i.test(posttype) || !!numbeps;
+        const episodes = numbeps ? parseInt(numbeps, 10) : null;
+        movies.push({ slug, title: cleanTitle(title, slug), year, rating, quality, duration, genre, images, is_series, episodes });
     });
     /* Fallback GMR: bila hasil di atas tak terpakai (judul N/A semua),
        parse ulang dgn struktur GMR. */
