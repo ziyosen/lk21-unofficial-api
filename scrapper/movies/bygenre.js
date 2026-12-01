@@ -1,5 +1,5 @@
 const { fetchListings, isPrimaryBase } = require("../bases");
-const { wpBases, wpByCategory, mergeWpMovies } = require("./wpsource");
+const { wpBases, wpByCategory, mergeWpMovies, wpPostersBySlugs } = require("./wpsource");
 require("dotenv").config()
 
 async function getMovieByGenre(genreid, page = 1){
@@ -38,9 +38,22 @@ async function getMovieByGenre(genreid, page = 1){
             throw e;
         }
         const wpMovies = await wpPromise;
+        const movies = mergeWpMovies(baseRes.movies, wpMovies);
+        // Isi poster yang kosong ("N/A") dari listing HTML text-only (idlix.bar):
+        // ambil featured image via WP API berdasarkan slug. Hanya yang "N/A"
+        // yang diisi; yang sudah punya poster tidak disentuh.
+        const missing = movies.filter((m) => !m.images || m.images === "N/A").map((m) => m.slug);
+        if (missing.length) {
+            try {
+                const posters = await wpPostersBySlugs(missing);
+                for (const m of movies) {
+                    if ((!m.images || m.images === "N/A") && posters.has(m.slug)) m.images = posters.get(m.slug);
+                }
+            } catch (e) { /* poster tetap N/A; frontend tampilkan placeholder */ }
+        }
         return {
             total_pages: baseRes.total_pages,
-            movies: mergeWpMovies(baseRes.movies, wpMovies)
+            movies
         };
 
     } catch(err){

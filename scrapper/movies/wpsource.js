@@ -213,6 +213,40 @@ function mergeWpMovies(existing, wpMovies, sourceName) {
     return out;
 }
 
+
+// Resolve poster untuk daftar slug via WP API (dipakai saat listing HTML
+// tidak menyertakan gambar — mis. idlix.bar kategori "gang" yang text-only,
+// tanpa <img> di item-nya, sehingga parseListing mengembalikan images "N/A").
+// Mencoba tiap WP base (idlix dulu — sumber "N/A" paling umum); hanya slug
+// yang belum ketemu yang dicoba di base berikutnya.
+// Mengembalikan Map slug -> URL poster (hanya yang ketemu).
+async function wpPostersBySlugs(slugs) {
+    const uniq = [...new Set((slugs || []).filter((s) => s && s !== "N/A"))];
+    const out = new Map();
+    if (!uniq.length) return out;
+    const bases = wpBases().sort((a, b) => (b.name === "idlix") - (a.name === "idlix"));
+    for (const b of bases) {
+        const missing = uniq.filter((s) => !out.has(s));
+        if (!missing.length) break;
+        const settled = await Promise.allSettled(missing.map(async (slug) => {
+            try {
+                const rows = await wpGetJson(`${b.base}wp-json/wp/v2/posts?slug=${encodeURIComponent(slug)}&_fields=slug,featured_media`);
+                return rows && rows[0] ? rows[0] : null;
+            } catch (e) { return null; }
+        }));
+        const found = [];
+        for (const s of settled) if (s.status === "fulfilled" && s.value) found.push(s.value);
+        if (!found.length) continue;
+        const mediaMap = await wpMediaMap(b.base, found.map((p) => p.featured_media));
+        for (const p of found) {
+            if (out.has(p.slug)) continue;
+            const url = p.featured_media && mediaMap.get(p.featured_media);
+            if (url) out.set(p.slug, url);
+        }
+    }
+    return out;
+}
+
 module.exports = {
-    wpBases, wpLatest, wpSearch, wpByCategory, wpByYear, mergeWpMovies,
+    wpBases, wpLatest, wpSearch, wpByCategory, wpByYear, mergeWpMovies, wpPostersBySlugs,
 };
