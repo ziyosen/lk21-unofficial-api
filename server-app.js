@@ -392,6 +392,47 @@ async function resolveMoviePlay(slug) {
             const page = await ambil(`${base}${slug}`);
             return cheerio.load(page.data);
         }));
+        /* Redirect-stub (2 Des 2026): halaman tv12/<slug> untuk banyak judul
+           series/film kini hanya halaman "Mengalihkan ke nontondrama ..." berisi
+           satu link menuju dramamu.lk21.de/<slug> — tanpa iframe/pid, jadi semua
+           resolver di bawah gagal -> gelombang "Player tidak ditemukan". Fix:
+           ikuti target stub, fetch halaman aslinya, dan pakai iframe videonode
+           di sana (rantai iframe3 sudah ada di bawah). Terbukti e2e:
+           my-true-friend-season-1-episode-1-2019 -> playcdn m3u8 200. */
+        for (const s of settled) {
+            if (s.status !== "fulfilled") continue;
+            const $p = s.value;
+            if (iframe) break;
+            const h1 = $p("h1").first().text() || "";
+            if (!/dialihkan\s+ke|nontondrama/i.test(h1)) continue;
+            const target = $p("a[href]").map((_, el) => $p(el).attr("href")).get()
+                .find((h) => /^https?:\/\/(dramamu\.lk21\.de|tv\d*\.nontondrama\.(vip|my))\//.test(h));
+            if (!target) continue;
+            try {
+                const pg2 = await ambil(target);
+                const $2 = cheerio.load(pg2.data);
+                let src2 = $2("iframe").map((_, el) => $2(el).attr("src")).get()
+                    .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u));
+                if (!src2) {
+                    /* Halaman target = index series (tanpa iframe, hanya link eps,
+                       mis. my-true-friend-2019 -> dramamu/<slug>): ambil episode
+                       pertama ("Play Awal" / link -season-N-episode-1-<tahun>). */
+                    let epLink = $2("a[href]").map((_, el) => $2(el).attr("href")).get()
+                        .find((h) => /-season-\d+-episode-1(?:-\d{4})?$/.test(h))
+                        || $2("a[href]").map((_, el) => $2(el).attr("href")).get()
+                            .find((h) => /-season-\d+-episode-\d+(?:-\d{4})?$/.test(h));
+                    if (epLink) {
+                        const epUrl = /^https?:\/\//.test(epLink) ? epLink : new URL(epLink, target).toString();
+                        const pg3 = await ambil(epUrl);
+                        const $3 = cheerio.load(pg3.data);
+                        src2 = $3("iframe").map((_, el) => $3(el).attr("src")).get()
+                            .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u));
+                    }
+                }
+                if (src2) iframe = src2;
+            } catch (e) { /* stub target gagal -> lanjut jalur lama */ }
+            break;
+        }
         for (let bi = 0; bi < settled.length; bi++) {
             const s = settled[bi];
             if (s.status !== "fulfilled") continue;
