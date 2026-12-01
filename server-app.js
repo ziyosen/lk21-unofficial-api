@@ -329,6 +329,70 @@ async function seriesFallbackPlay(slug) {
 
 async function resolveMoviePlay(slug) {
     try {
+        /* Deteksi redirect-stub DINI (2 Des 2026): tv12/<slug> untuk banyak
+           judul series/film kini hanya halaman "Anda akan dialihkan ke Lk21
+           Nontondrama ..." + link dramamu.lk21.de/<slug>. Jalur stub ditaruh
+           PALING AWAL supaya tidak digulung timeout 30 dtk oleh resolver lain
+           (sharer/episode/muvipro/fallback) yang semuanya gagal di stub.
+           Halaman dramamu: film => iframe videonode langsung; series index =>
+           ambil link episode pertama, lalu iframe videonode dari halaman eps.
+           Rantai videonode.de/api.php -> playcdn.de/verify terbukti e2e. */
+        if (!/-season-\d+-episode-\d+/i.test(slug)) {
+            try {
+                const pg0 = await ambil((process.env.LK21_BASE_MOVIE || "") + slug);
+                if (/dialihkan\s+ke|nontondrama/i.test((cheerio.load(pg0.data)("h1").first().text() || ""))) {
+                    const $0 = cheerio.load(pg0.data);
+                    const tgt0 = $0("a[href]").map((_, el) => $0(el).attr("href")).get()
+                        .find((h) => /^https?:\/\/(dramamu\.lk21\.de|tv\d*\.nontondrama\.(vip|my))\//.test(h));
+                    if (tgt0) {
+                        const pg1 = await ambil(tgt0);
+                        const $1 = cheerio.load(pg1.data);
+                        let ifr1 = $1("iframe").map((_, el) => $1(el).attr("src")).get()
+                            .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u));
+                        let title1 = $1("h1").first().text().trim() || slug;
+                        let poster1 = $1("meta[property=\"og:image\"]").attr("content") || null;
+                        if (!ifr1) {
+                            const ep1 = $1("a[href]").map((_, el) => $1(el).attr("href")).get()
+                                .find((h) => /-season-\d+-episode-1(?:-\d{4})?$/.test(h))
+                                || $1("a[href]").map((_, el) => $1(el).attr("href")).get()
+                                    .find((h) => /-season-\d+-episode-\d+(?:-\d{4})?$/.test(h));
+                            if (ep1) {
+                                const epUrl = /^https?:\/\//.test(ep1) ? ep1 : new URL(ep1, tgt0).toString();
+                                const pg2 = await ambil(epUrl);
+                                const $2 = cheerio.load(pg2.data);
+                                ifr1 = $2("iframe").map((_, el) => $2(el).attr("src")).get()
+                                    .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u));
+                                const t2 = $2("h1").first().text().trim();
+                                if (t2) title1 = t2;
+                                const p2 = $2("meta[property=\"og:image\"]").attr("content");
+                                if (p2) poster1 = p2;
+                            }
+                        }
+                        if (ifr1) {
+                            const mv0 = /\/iframe3\/([a-z0-9]+)\/([A-Za-z0-9_-]+)/.exec(ifr1);
+                            if (mv0) {
+                                const er0 = await fetch("https://videonode.de/api.php", {
+                                    signal: AbortSignal.timeout(8000),
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/x-www-form-urlencoded", "Referer": ifr1, "User-Agent": "Mozilla/5.0" },
+                                    body: `host=${mv0[1]}&id=${mv0[2]}`
+                                });
+                                const ej0 = await er0.json();
+                                if (ej0 && ej0.embedUrl) {
+                                    const s0 = new URL(ej0.embedUrl).pathname.split("/").filter(Boolean).pop();
+                                    const vr0 = await fetch("https://playcdn.de/verify/" + encodeURIComponent(s0), { signal: AbortSignal.timeout(8000), headers: { "Referer": ej0.embedUrl, "User-Agent": "Mozilla/5.0" } });
+                                    const vj0 = await vr0.json();
+                                    if (vj0 && vj0.fileUrl) {
+                                        warmPlayCache(vj0.fileUrl);
+                                        return { code: 200, body: { status: true, title: vj0.title || title1, poster: vj0.poster || poster1, hls: hlsUrl(vj0.fileUrl), direct: vj0.fileUrl, provider: "videonode" } };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e) { /* bukan stub / gagal -> lanjut jalur lama */ }
+        }
         // Jalur baru: sharer.link 540.php -> m3u8 langsung (tema baru tanpa iframe#main-player)
         try {
             const sh = await sharerHls(slug);
