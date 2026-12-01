@@ -28,7 +28,8 @@ const {
     getYearsSeries,
     getSeriesByYears,
     streamSeries,
-    getEpisode
+    getEpisode,
+    latestSeries
 
  } = require("./scrapper/series");
 const app = express();
@@ -77,6 +78,26 @@ async function sharerHls(slug) {
 // admin-ajax muvipro_player_content -> iframe vidara.to -> /api/stream -> m3u8.
 // Token vidara dibuat fresh tiap /api/stream; /play memanggilnya saat request
 // sehingga URL yang dikembalikan ke frontend masih baru.
+
+// Cek cepat apakah URL stream masih hidup (host tidak down).
+// HEAD dulu, fallback ke GET Range bila HEAD ditolak. Timeout 3 dtk.
+// Dipakai vidaraHls supaya /play tidak mengembalikan link mati
+// (mis. streamix.so 521) — caller jatuh ke resolver/tab berikutnya.
+async function isStreamAlive(fileUrl) {
+    const headers = { "User-Agent": "Mozilla/5.0", "Referer": "https://vidara.to/" };
+    try {
+        const r = await fetch(fileUrl, { signal: AbortSignal.timeout(3000), method: "HEAD", headers, redirect: "follow" });
+        if (r.status >= 200 && r.status < 400) return true;
+        if (r.status === 405 || r.status === 501) throw new Error("head-not-allowed");
+        return false;
+    } catch (e) {
+        try {
+            const r2 = await fetch(fileUrl, { signal: AbortSignal.timeout(3000), headers: { ...headers, "Range": "bytes=0-1023" }, redirect: "follow" });
+            return r2.status >= 200 && r2.status < 400;
+        } catch (e2) { return false; }
+    }
+}
+
 async function vidaraHls(filecode) {
     // vidara API kadang gagal transient ("fetch failed") — coba ulang 3x
     // sebelum menyerah (terbukti 28 Nov: percobaan ke-1 gagal, ke-2 berhasil).
@@ -95,6 +116,9 @@ async function vidaraHls(filecode) {
             const j = await resp.json();
             if (j && j.streaming_url && /\.(m3u8|mp4)(\?|$)/i.test(j.streaming_url)) {
                 allowDynamicHost(j.streaming_url);
+                // (A) Jangan kembalikan link mati: kalau host down (mis. streamix
+                // 521), kembalikan null supaya caller coba tab/resolver berikutnya.
+                if (!(await isStreamAlive(j.streaming_url))) return null;
                 return j.streaming_url;
             }
             return null;
@@ -235,6 +259,46 @@ const https = require("https");
 // batas keseluruhan. resolveMoviePlay mengembalikan { code, body } (tidak
 // menulis res langsung) supaya race deadline bisa menang tanpa double-response.
 const PLAY_DEADLINE_MS = 15000;
+
+/* Fallback series: slug yang ternyata serial TV (bukan film) — katalog
+   mencampur keduanya. Ambil episode pertama via getEpisode lalu resolve
+   stream-nya seperti /series/:slug/stream. Kembalikan null kalau bukan
+   serial / episodenya tidak bisa diputar. */
+async function seriesFallbackPlay(slug) {
+    try {
+        const detail = await getEpisode(slug);
+        if (!detail) return null;
+        const eps = [];
+        for (const list of Object.values(detail.episodes_by_season || {})) {
+            for (const e of list) eps.push(e);
+        }
+        if (!eps.length) return null;
+        const epSlug = eps[0].label || eps[0].slug;
+        if (!epSlug) return null;
+        let ep = null;
+        try { ep = await sharerHls(epSlug); } catch (e) {}
+        if (!ep || !ep.file) {
+            try { ep = await episodeHls(epSlug); } catch (e) {}
+        }
+        if (!ep || !ep.file) return null;
+        warmPlayCache(ep.file); // head start: panaskan segmen sebelum player minta
+        return {
+            code: 200,
+            body: {
+                status: true,
+                title: detail.title || slug,
+                poster: detail.image || null,
+                hls: hlsUrl(ep.file),
+                direct: ep.file,
+                kind: streamKind(ep.file),
+                is_series: true,
+                episode: epSlug,
+                episode_title: eps[0].judul || null,
+            },
+        };
+    } catch (e) { return null; }
+}
+
 async function resolveMoviePlay(slug) {
     try {
         // Jalur baru: sharer.link 540.php -> m3u8 langsung (tema baru tanpa iframe#main-player)
@@ -357,9 +421,17 @@ async function resolveMoviePlay(slug) {
                             return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(byse.hls), direct: byse.hls, provider: "byse" } };
                         }
                     } catch (e2) { /* jatuh ke 404 di bawah */ }
+                    {
+                    const sf = await seriesFallbackPlay(slug);
+                    if (sf) return sf;
                     return { code: 404, body: { status: false, message: "Player embed bysesayeveum — resolver belum tersedia", embed: bysesayeveumEmbed } };
                 }
+                }
+                {
+                const sf = await seriesFallbackPlay(slug);
+                if (sf) return sf;
                 return { code: 404, body: { status: false, message: "Player tidak ditemukan" } };
+            }
             }
         }
         const m = /\/iframe3\/([a-z0-9]+)\/([A-Za-z0-9_-]+)/.exec(iframe);
@@ -902,6 +974,42 @@ app.get("/series/year/:year", async (req, res) => {
     }
 });
 
+app.get("/series/latest", async (req, res) => {
+    try {
+        const page = parseInt(req.query.page) || 1;
+        const { total_pages, series } = await latestSeries(page);
+        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: series });
+    } catch (err) {
+        res.status(500).json({ status: false, developers: Developers, message: err.message });
+    }
+});
+
+
+// 30 Nov 2026: /series/featured & /series/updated — sebelumnya tidak ada
+// route khusus, jadi jatuh ke /series/:slug/ (detail) dan upstream
+// /tv/featured & /tv/updated 404. Upstream tidak punya halaman featured/
+// updated terpisah; pakai daftar series terbaru yang sama seperti /latest
+// (sumber /tv/) supaya section SERI UNGGULAN & SERI UPDATE terisi.
+app.get("/series/featured", async (req, res) => {
+    try {
+        const page = parseInt(req.query.page) || 1;
+        const { total_pages, series } = await latestSeries(page);
+        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: series });
+    } catch (err) {
+        res.status(500).json({ status: false, developers: Developers, message: err.message });
+    }
+});
+
+app.get("/series/updated", async (req, res) => {
+    try {
+        const page = parseInt(req.query.page) || 1;
+        const { total_pages, series } = await latestSeries(page);
+        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: series });
+    } catch (err) {
+        res.status(500).json({ status: false, developers: Developers, message: err.message });
+    }
+});
+
 app.get("/series/:slug/stream", async (req, res) => {
     try {
         const slug = req.params.slug;
@@ -934,9 +1042,14 @@ app.get("/series/:slug/stream", async (req, res) => {
                 }
             } catch (e) { /* lanjut ke jalur lama */ }
             let iframe = null;
-            const page = await ambil(`${process.env.LK21_BASE_SERIES}${slug}`);
-            const $p = cheerio.load(page.data);
-            iframe = $p("iframe#main-player").attr("src") || null;
+            // (A2) Halaman episode ada di /eps/<slug>/, bukan di root — URL lama
+            // selalu 404 sehingga fallback videonode tidak pernah tercapai.
+            // Bungkus try/catch supaya gagal fetch = 404 bersih, bukan 500.
+            try {
+                const page = await ambil(`${process.env.LK21_BASE_SERIES}eps/${slug}/`);
+                const $p = cheerio.load(page.data);
+                iframe = $p("iframe#main-player").attr("src") || null;
+            } catch (e) { iframe = null; }
             if (!iframe) return res.status(404).json({ status: false, developers: Developers, message: "Player episode tidak ditemukan", result: { slug, hls: null } });
             const mm = /\/iframe3\/([a-z0-9]+)\/([A-Za-z0-9_-]+)/.exec(iframe);
             if (!mm) return res.status(404).json({ status: false, developers: Developers, message: "ID player tidak terbaca" });
