@@ -1,4 +1,5 @@
 const cheerio = require("cheerio");
+const { cleanTitle } = require("./title");
 
 /* Parser listing film generik — dipakai latest/bygenre/byyears/bycountry.
    Mendukung tiga tema:
@@ -49,7 +50,7 @@ function parseListing($) {
             || "N/A";
         const link = elx.find("figure > a").attr("href") || elx.find("a[itemprop=url]").attr("href") || "";
         const slug = link ? link.split("/").filter(Boolean).pop() : "N/A";
-        movies.push({ slug, title, year, rating, quality, duration, genre, images });
+        movies.push({ slug, title: cleanTitle(title, slug), year, rating, quality, duration, genre, images });
     });
     /* Fallback GMR: bila hasil di atas tak terpakai (judul N/A semua),
        parse ulang dgn struktur GMR. */
@@ -81,7 +82,7 @@ function parseListing($) {
             const numbeps = elx.find(".gmr-numbeps span").text().trim();
             const is_series = /tv/i.test(posttype) || !!numbeps;
             const episodes = numbeps ? parseInt(numbeps, 10) : null;
-            movies.push({ slug, title, year, rating, quality, duration: "N/A", genre: "N/A", images, is_series, episodes });
+            movies.push({ slug, title: cleanTitle(title, slug), year, rating, quality, duration: "N/A", genre: "N/A", images, is_series, episodes });
         });
     }
     return { total_pages, movies };

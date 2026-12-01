@@ -4,6 +4,8 @@ const { ambil } = require("./scrapper/fetcher");
 const { gdframeResolve } = require("./scrapper/gdframe");
 const { byseResolve } = require("./scrapper/movies/byse");
 const { movieBases } = require("./scrapper/bases");
+const { cleanTitle } = require("./scrapper/title");
+const { wpTitleBySlug } = require("./scrapper/movies/wpsource");
 const cors = require("cors");
 const morgan = require("morgan");
 require("dotenv").config();
@@ -745,7 +747,7 @@ app.get("/movies/:slug/stream", async (req, res) => {
                     warmPlayCache(mv.file);
                     return res.json({ status: true, developers: Developers, result: {
                         slug: req.params.slug, provider: "muvipro",
-                        title: mv.title || req.params.slug, poster: mv.poster || null,
+                        title: cleanTitle(mv.title, req.params.slug), poster: mv.poster || null,
                         hls: hlsUrl(mv.file), direct: mv.file
                     }});
                 }
@@ -754,12 +756,31 @@ app.get("/movies/:slug/stream", async (req, res) => {
             try {
                 const g = await gdframeResolve(req.params.slug);
                 warmPlayCache(g.hlsFinal); // daftarkan host segmen gdriveplayer (fix stall gdframe)
+                // Judul asli dari sumber WP kalau ada; kalau tidak, bersihkan slug.
+                let gdTitle = cleanTitle("", req.params.slug);
+                let gdPoster = null;
+                try { const wp = await wpTitleBySlug(req.params.slug); if (wp && wp.title) { gdTitle = wp.title; gdPoster = wp.image || null; } } catch (_) {}
                 return res.json({ status: true, developers: Developers, result: {
                     slug: req.params.slug, provider: "gdframe",
-                    title: req.params.slug, poster: null,
+                    title: gdTitle, poster: gdPoster,
                     hls: hlsUrl(g.hlsFinal), hls_final: g.hlsFinal
                 }});
             } catch (e) {
+                // Film tidak ada playernya — tapi judul ASLI dari sumber WP
+                // (kalau ada) tetap dikembalikan supaya halaman detail
+                // menampilkan judul bersih, bukan slug mentah.
+                try {
+                    const wp = await wpTitleBySlug(req.params.slug);
+                    if (wp && wp.title) {
+                        return res.json({ status: true, developers: Developers, result: {
+                            slug: req.params.slug, provider: null, no_stream: true,
+                            title: wp.title, poster: wp.image || null, image: wp.image || null,
+                            quality: "N/A", rating: "N/A", duration: "N/A",
+                            genres: [], country: "N/A", release: "N/A",
+                            stars: [], directors: [], stream: []
+                        }});
+                    }
+                } catch (_) {}
                 return res.status(404).json({ status: false, developers: Developers, message: "Movie not found (vidara: " + (vidaraErr || (stream ? "stream kosong" : "kosong") ) + " | gdframe: " + e.message + ")" });
             }
         }
@@ -983,7 +1004,6 @@ app.get("/series/latest", async (req, res) => {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
 });
-
 
 // 30 Nov 2026: /series/featured & /series/updated — sebelumnya tidak ada
 // route khusus, jadi jatuh ke /series/:slug/ (detail) dan upstream

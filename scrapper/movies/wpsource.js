@@ -19,6 +19,7 @@
 //   sudah ada — BELUM dites. /play judul zonafilm-only akan 404 dulu.
 "use strict";
 const { ambil } = require("../fetcher");
+const { cleanTitle } = require("../title");
 
 function wpBases() {
     const defs = [
@@ -110,7 +111,7 @@ async function wpMediaMap(base, ids) {
 }
 
 function wpPostToMovie(post, mediaMap, catMap) {
-    const title = stripHtml((post.title && post.title.rendered) || "");
+    const title = cleanTitle((post.title && post.title.rendered) || "", post.slug || "");
     const slug = post.slug || "";
     const ym = title.match(/\((\d{4})\)/) || slug.match(/-(\d{4})$/);
     const year = ym && ym[1] ? ym[1] : "";
@@ -130,6 +131,35 @@ function wpPostToMovie(post, mediaMap, catMap) {
         rating: "N/A", quality: "N/A", duration: "N/A",
         genre, images, is_series,
     };
+}
+
+// Cari judul ASLI film dari sumber WP (lk21official/idlix/zonafilm)
+// berdasarkan slug. Dipakai halaman detail saat /stream tidak menemukan
+// player: supaya judul yang tampil judul asli ("My True Friend (2012)"),
+// bukan slug mentah. Best-effort; kembalikan null kalau tidak ketemu.
+async function wpTitleBySlug(slug) {
+    if (!slug) return null;
+    const bases = wpBases();
+    for (const b of bases) {
+        try {
+            const rows = await wpGetJson(`${b.base}wp-json/wp/v2/posts?slug=${encodeURIComponent(slug)}&_fields=slug,title,featured_media`);
+            if (rows && rows.length) {
+                const p = rows[0];
+                const title = cleanTitle((p.title && p.title.rendered) || "", p.slug || slug);
+                if (title) {
+                    let image = null;
+                    if (p.featured_media) {
+                        try {
+                            const mm = await wpMediaMap(b.base, [p.featured_media]);
+                            image = mm.get(p.featured_media) || null;
+                        } catch (_) {}
+                    }
+                    return { title, image, source: b.name };
+                }
+            }
+        } catch (_) { /* lanjut ke base berikutnya */ }
+    }
+    return null;
 }
 
 // Ambil daftar post WP + lengkapi poster + genre. params = query string
@@ -249,4 +279,5 @@ async function wpPostersBySlugs(slugs) {
 
 module.exports = {
     wpBases, wpLatest, wpSearch, wpByCategory, wpByYear, mergeWpMovies, wpPostersBySlugs,
+    wpTitleBySlug, cleanTitle,
 };

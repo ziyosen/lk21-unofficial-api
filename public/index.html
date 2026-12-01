@@ -352,7 +352,7 @@ const ICO = {
 
 /* ================= CARD ================= */
 function card(m,rank){
-  return `<div class="mcard" role="button" tabindex="0" aria-label="Buka detail ${esc(m.title)}" onclick="openDetail('${esc(m.slug)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openDetail('${esc(m.slug)}')}">
+  return `<div class="mcard" role="button" tabindex="0" aria-label="Buka detail ${esc(m.title)}" onclick="openDetail('${esc(m.slug)}','${encodeURIComponent(m.title||'')}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openDetail('${esc(m.slug)}','${encodeURIComponent(m.title||'')}')}">
     <div class="pw">
       ${rank?`<span class="bdg n">${rank}</span>`:''}
       <img loading="lazy" decoding="async" alt="${esc(m.title)}" src="${img(m)}" onerror="this.onerror=null;this.src='${PLACE}'">
@@ -411,8 +411,8 @@ function renderHero(){
         </div>
         <div class="hero-syn">${esc(m.synopsis||'Klik putar untuk mulai menonton. Ribuan film & series siap ditonton langsung di Zona Cinema.')}</div>
         <div class="hero-btns">
-          <button class="btn-play" onclick="openDetail('${esc(m.slug)}')"><svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> Putar</button>
-          <button class="btn-info" onclick="openDetail('${esc(m.slug)}')">ⓘ Info Selengkapnya</button>
+          <button class="btn-play" onclick="openDetail('${esc(m.slug)}','${encodeURIComponent(m.title||'')}')"><svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> Putar</button>
+          <button class="btn-info" onclick="openDetail('${esc(m.slug)}','${encodeURIComponent(m.title||'')}')">ⓘ Info Selengkapnya</button>
         </div>
         <div class="hero-dots" id="heroDots">${heroList.map((_,i)=>`<button class="hd${i===heroI%heroList.length?' on':''}" aria-label="Sorotan ${i+1}" onclick="setHero(${i})"></button>`).join('')}</div>
       </div>
@@ -556,7 +556,14 @@ window.setSeasonZona=function(s){
   const grid=document.getElementById('epGrid');
   if(grid) grid.innerHTML=g.map(tombolEp).join('');
 };
-async function openDetail(slug){
+function cleanSlugTitle(slug){
+  let s=String(slug||'');
+  s=s.replace(/^download-film-/i,'').replace(/^nonton-/i,'').replace(/^streaming-/i,'');
+  s=s.replace(/-nonton-streaming$/i,'').replace(/-sub-indo-full-movie$/i,'').replace(/-sub-indo$/i,'').replace(/-full-movie$/i,'').replace(/-bluray$/i,'').replace(/-web-dl$/i,'');
+  s=s.replace(/-(\d{4})$/,' ($1)').replace(/-/g,' ').replace(/\s+/g,' ').trim();
+  return s.replace(/\b[a-z]/g,function(c){return c.toUpperCase();});
+}
+async function openDetail(slug, listTitleEnc){
   const mo=document.getElementById('modal'), sh=document.getElementById('sheet');
   mo.classList.add('on');document.body.classList.add('noscroll');
   sh.innerHTML='<div class="spin"></div>';
@@ -584,7 +591,10 @@ async function openDetail(slug){
       }
     }catch(e){}
     const playSlug = isSeries&&eps.length ? eps[0].href.split('/').join('') : slug;
-    const displayTitle = String(m.title||slug).replace(/\s*\(\d{4}\)\s*$/,'');
+    let _lt=''; try{ _lt=listTitleEnc?decodeURIComponent(listTitleEnc):''; }catch(e){ _lt=''; }
+    if(_lt) _lt=_lt.replace(/^Permalink\s+(to|ke):\s*/i,'').trim();
+    let _raw=(m.title && m.title!==slug) ? m.title : (_lt && _lt!==slug ? _lt : cleanSlugTitle(slug));
+    const displayTitle = String(_raw||slug).replace(/\s*\(\d{4}\)\s*$/,'');
     window.__curDetail = {slug, playSlug, title:displayTitle, year:m.year||''};
     const ratingNum = parseFloat(m.rating)||0;
     const starsFull = Math.round(ratingNum);
