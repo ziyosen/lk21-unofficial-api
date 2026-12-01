@@ -283,6 +283,25 @@ function playCacheSet(slug, out) {
     playCache.set(slug, { out: out, ts: Date.now() });
 }
 
+// Blacklist slug stream-kosong (2 Des 2026, usulan Muse): film yang resolver-nya
+// beneran tidak punya player (mis. ip-cyber-sosahan, pablo) di-resolve ulang tiap
+// klik -> 30 dtk timeout per klik untuk hasil 404 yang sama. Simpan slug gagal
+// TOTAL (semua jalur habis) selama 6 jam; ?fresh=1 tetap memaksa resolve baru.
+// Hanya slug yang mencapai resolusi terakhir (bukan 500 transient) yang masuk.
+const PLAY_NEG_TTL_MS = 6 * 60 * 60 * 1000;
+const PLAY_NEG_MAX = 2000;
+const playNegCache = new Map(); // slug -> ts
+function playNegGet(slug) {
+    const ts = playNegCache.get(slug);
+    if (!ts) return false;
+    if (Date.now() - ts > PLAY_NEG_TTL_MS) { playNegCache.delete(slug); return false; }
+    return true;
+}
+function playNegSet(slug) {
+    if (playNegCache.size >= PLAY_NEG_MAX) { const k = playNegCache.keys().next().value; playNegCache.delete(k); }
+    playNegCache.set(slug, Date.now());
+}
+
 /* Fallback series: slug yang ternyata serial TV (bukan film) — katalog
    mencampur keduanya. Ambil episode pertama via getEpisode lalu resolve
    stream-nya seperti /series/:slug/stream. Kembalikan null kalau bukan
@@ -325,6 +344,91 @@ async function seriesFallbackPlay(slug) {
         }
         return null;
     } catch (e) { return null; }
+}
+
+/* (a) Usulan Muse 2 Des 2026: resolver TERAKHIR di /play — halaman film
+   kadang tidak punya iframe tapi punya <a href> ke player eksternal
+   (play-ads.php sharer, embed byselapuix/bysesayeveum, dll). Ambil href
+   dari halaman film (jalur sama dengan /stream), ikuti, lalu coba resolve:
+   - link play-ads.php sharer -> POST 540.php?movie= (jalur sharerHls)
+   - link byse (/d/ atau /e/) -> byseResolve
+   - halaman target berisi iframe videonode iframe3 -> resolve via api.php
+   Kembalikan { code, body } sukses, atau null kalau semua gagal. */
+async function followExternalPlayer(slug) {
+    const bases = [...movieBases(), process.env.LK21_BASE_SERIES].filter(Boolean);
+    for (const base of bases) {
+        try {
+            const page = await Promise.race([
+                ambil(`${base}${slug}`),
+                new Promise((_, rej) => setTimeout(() => rej(new Error("ext timeout")), 8000))
+            ]);
+            const $p = cheerio.load(page.data);
+            // Kumpulkan href kandidat player eksternal (bukan navigasi/genre).
+            const hrefs = $p("a[href]").map((_, el) => $p(el).attr("href")).get()
+                .filter((h) => h && (
+                    /play-ads\.php/i.test(h) ||
+                    /^https?:\/\/byselapuix\.com\/d\//i.test(h) ||
+                    /(bysesayeveum\.com|n1mwq\.org)\/e\//i.test(h) ||
+                    /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(h)
+                ));
+            if (!hrefs.length) continue;
+            for (const href of hrefs) {
+                try {
+                    // 1) byse langsung dari href
+                    let byseUrl = /^https?:\/\/byselapuix\.com\/d\//i.test(href)
+                        ? href.replace(/^https?:\/\/byselapuix\.com\/d\//i, "https://byselapuix.com/e/")
+                        : (/(bysesayeveum\.com|n1mwq\.org)\/e\//i.test(href) ? href : null);
+                    if (byseUrl) {
+                        const byse = await byseResolve(byseUrl, base + slug);
+                        if (byse && byse.hls) {
+                            warmPlayCache(byse.hls);
+                            return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(byse.hls), direct: byse.hls, provider: "byse-ext" } };
+                        }
+                        continue;
+                    }
+                    // 2) sharer play-ads.php -> 540.php (POST movie=slug)
+                    if (/play-ads\.php/i.test(href) && /sharer\.link/i.test(href)) {
+                        const sh = await sharerHls(slug);
+                        if (sh && sh.file) {
+                            warmPlayCache(sh.file);
+                            return { code: 200, body: { status: true, title: slug, poster: sh.poster || null, hls: hlsUrl(sh.file), direct: sh.file, kind: streamKind(sh.file), provider: "sharer-ext" } };
+                        }
+                        continue;
+                    }
+                    // 3) href = halaman target: cari iframe videonode di situ
+                    const tgt = /^https?:\/\//.test(href) ? href : new URL(href, base + slug).toString();
+                    const pg2 = await Promise.race([
+                        ambil(tgt),
+                        new Promise((_, rej) => setTimeout(() => rej(new Error("tgt timeout")), 8000))
+                    ]);
+                    const $2 = cheerio.load(pg2.data);
+                    const ifr = $2("iframe").map((_, el) => $2(el).attr("src")).get()
+                        .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u))
+                        || (/(bysesayeveum\.com|n1mwq\.org)\/e\//i.test(href) ? href : null);
+                    if (!ifr) continue;
+                    const vm = /\/iframe3\/([a-z0-9]+)\/([A-Za-z0-9_-]+)/.exec(ifr);
+                    if (!vm) continue;
+                    const er0 = await fetch("https://videonode.de/api.php", {
+                        signal: AbortSignal.timeout(8000),
+                        method: "POST",
+                        headers: { "Content-Type": "application/x-www-form-urlencoded", "Referer": ifr, "User-Agent": "Mozilla/5.0" },
+                        body: `host=${vm[1]}&id=${vm[2]}`
+                    });
+                    const ej0 = await er0.json();
+                    if (ej0 && ej0.embedUrl) {
+                        const s0 = new URL(ej0.embedUrl).pathname.split("/").filter(Boolean).pop();
+                        const vr0 = await fetch("https://playcdn.de/verify/" + encodeURIComponent(s0), { signal: AbortSignal.timeout(8000), headers: { "Referer": ej0.embedUrl, "User-Agent": "Mozilla/5.0" } });
+                        const vj0 = await vr0.json();
+                        if (vj0 && vj0.fileUrl) {
+                            warmPlayCache(vj0.fileUrl);
+                            return { code: 200, body: { status: true, title: vj0.title || slug, poster: vj0.poster || null, hls: hlsUrl(vj0.fileUrl), direct: vj0.fileUrl, provider: "videonode-ext" } };
+                        }
+                    }
+                } catch (e) { /* href ini gagal -> coba berikutnya */ }
+            }
+        } catch (e) { /* base ini gagal -> coba berikutnya */ }
+    }
+    return null;
 }
 
 async function resolveMoviePlayInner(slug) {
@@ -576,6 +680,14 @@ async function resolveMoviePlayInner(slug) {
                 {
                 const sf = await seriesFallbackPlay(slug);
                 if (sf) return sf;
+                // (a) Usulan Muse 2 Des: resolver TERAKHIR — halaman film kadang
+                // tidak punya iframe tapi punya <a href> ke player eksternal
+                // (play-ads.php / embed provider). Ikuti href tsb, cari iframe
+                // videonode/byse di halaman target, resolve seperti jalur lain.
+                try {
+                    const ext = await followExternalPlayer(slug);
+                    if (ext) return ext;
+                } catch (e) { /* jatuh ke 404 */ }
                 return { code: 404, body: { status: false, message: "Player tidak ditemukan" } };
             }
             }
@@ -652,11 +764,18 @@ app.get("/movies/:slug/play", async (req, res) => {
             if (u) warmPlayCache(u);
             return res.status(hit.code).json(hit.body);
         }
+        // Blacklist stream-kosong (usulan Muse): 404 cepat tanpa resolve ulang.
+        if (playNegGet(slug)) {
+            return res.status(404).json({ status: false, message: "Player tidak ditemukan (blacklisted, coba ?fresh=1)" });
+        }
     }
     const out = await Promise.race([
         resolveMoviePlay(slug),
         new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), PLAY_DEADLINE_MS))
     ]);
+    // Slug gagal total (404 setelah semua jalur) masuk blacklist 6 jam;
+    // 500/502 transient tidak di-blacklist (bisa pulih sendiri).
+    if (out.code === 404) playNegSet(slug);
     playCacheSet(slug, out);
     return res.status(out.code).json(out.body);
 });
