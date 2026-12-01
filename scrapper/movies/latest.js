@@ -1,5 +1,5 @@
 const { fetchListings } = require("../bases");
-const { wpBases, wpLatest, mergeWpMovies } = require("./wpsource");
+const { wpBases, wpLatest, mergeWpMovies, dropIdlixOnly, nonIdlixTitleKeys } = require("./wpsource");
 require("dotenv").config()
 
 /* Sumber WP (lk21official + idlix) via wp-json — paralel, best-effort. */
@@ -37,7 +37,7 @@ async function latestMovies(page = 1) {
             throw e;
         }
         const wpMovies = await wpPromise;
-        return { total_pages: baseRes.total_pages, movies: mergeWpMovies(baseRes.movies, wpMovies) };
+        return { total_pages: baseRes.total_pages, movies: dropIdlixOnly(mergeWpMovies(baseRes.movies, wpMovies), nonIdlixTitleKeys(baseRes.movies, wpMovies)) };
     } catch (err) {
         console.log("error: ", err.message);
         throw err;

@@ -12,14 +12,15 @@
 //   halaman parkir ParkLogic (router mengembalikan landing page parkir,
 //   bukan video); tidak ada voe/server lain di halaman detail. /play
 //   untuk judul idlix-only akan 404 seperti judul tanpa player lainnya.
-// - zonafilm: LISTING SAJA. /play BELUM TERBUKTI — semua server videonya
-//   terhalang dari IP server (streamtape 500, playmogo/vikingfile
-//   Turnstile captcha, filespayouts redirect, fpgo 403, gofile premium).
-//   Jalur /play paling menjanjikan: byselapuix via resolver byse yang
-//   sudah ada — BELUM dites. /play judul zonafilm-only akan 404 dulu.
+// - zonafilm: LISTING + resolver stream (02 Des 2026, zonafilmStream:
+//   WP search by title -> admin-ajax muvipro -> iframe vidhide ->
+//   unpack packed JS -> links.hls2 .m3u8). Playlist .m3u8 TIDAK bisa
+//   di-fetch dari IP server (TLS ditutup) — /play 200 = URL berhasil
+//   diekstrak, bukan bukti mutlak bisa diputar dari HP. Host gdriveplayer
+//   (5/5 film, JS obfuscate 26KB) BELUM ter-decode — follow-up.
 "use strict";
 const { ambil } = require("../fetcher");
-const { cleanTitle } = require("../title");
+const { cleanTitle, canonicalSlug } = require("../title");
 
 function wpBases() {
     const defs = [
@@ -220,27 +221,247 @@ async function wpByYear(base, year, page = 1) {
     return wpList(base, `after=${y}-01-01T00:00:00&before=${y + 1}-01-01T00:00:00&per_page=100&page=${page}&orderby=date&order=desc&${LIGHT_FIELDS}`);
 }
 
-// Gabung hasil WP ke daftar yang sudah ada. Dedup: slug + judul
-// (normalisasi) yang sama = satu judul; slug sama tapi judul beda =
-// dipertahankan keduanya. Menandai asal sumber di field `source`.
+// Gabung hasil WP ke daftar yang sudah ada. Dedup PER JUDUL
+// (normalisasi): satu judul = satu entri, kecuali kedua item punya tahun
+// dan tahunnya beda (remake / judul sama tahun beda = film berbeda).
+// Pemenang ditentukan _mergeBetter (slug bersih > slug mirror, lalu
+// kecocokan tahun, lalu peringkat sumber). Item WP yang judulnya cocok
+// dengan item HTML yang sudah ada DIBUANG kecuali slug WP-nya lebih baik
+// (mis. HTML-nya slug mirror 404, WP-nya slug bersih 200).
+// total_pages TIDAK disentuh di sini (berasal dari baseRes pemanggil).
+
+// Prioritas pemenang EKSPLISIT (02 Des 2026, revisi dari survei data):
+//   1. slug BERSIH (canonicalSlug(slug) === slug) menang atas slug mirror.
+//      Data 02 Des: slug mirror JUGA ada di item HTML (layarkaca21.city
+//      memirror slug SEO zonafilm), sementara slug bersih idlix/lk21official
+//      yang sama judulnya justru 200 (mis. hacker-2019, open-windows-2014).
+//      Aturan lama (HTML selalu menang) akan mempertahankan slug mirror
+//      404 dan membuang slug bersih 200 — itu regresi listing.
+//   2. bila sama-sama bersih/kotor: slug yang diakhiri tahun film menang
+//      (mis. twenty-hacker-2021 atas twenty-hacker).
+//   3. bila masih seri: sumber HTML (tanpa `source`) dan WP `lk21official`
+//      menang atas WP `zonafilm`, dan `zonafilm` menang atas `idlix`.
+//      Jadi slug zonafilm/idlix TIDAK PERNAH menang atas slug lk21asia
+//      yang sama-sama bersih — film yang tadinya bisa diputar tetap bisa.
+function _mergeScore(m) {
+    const clean = canonicalSlug(m.slug || "") === (m.slug || "") ? 0 : 1;
+    let src = 1;
+    if (!m.source) src = 0;
+    else if (m.source === "lk21official") src = 0;
+    else if (m.source === "zonafilm") src = 1;
+    else if (m.source === "idlix") src = 2;
+    return [clean, src];
+}
+function _mergeBetter(nw, cur) {
+    const scN = _mergeScore(nw), scC = _mergeScore(cur);
+    if (scN[0] !== scC[0]) return scN[0] < scC[0];
+    const y = _mergeYear(nw) || _mergeYear(cur);
+    if (y) {
+        const nHas = (nw.slug || "").endsWith("-" + y);
+        const cHas = (cur.slug || "").endsWith("-" + y);
+        if (nHas !== cHas) return nHas;
+    }
+    if (scN[1] !== scC[1]) return scN[1] < scC[1];
+    return false; // seri -> pertahankan yang sudah ada
+}
+function _mergeTitleKey(m) {
+    // Judul ternormalisasi tanpa tahun akhir ("Hacker (2019)" == "Hacker").
+    // Hati-hati judul yang memang berupa tahun ("2012"): jangan kosongkan.
+    let k = String(m.title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const noYear = k.replace(/\s+\d{4}$/, "").trim();
+    if (noYear) k = noYear;
+    return k;
+}
+function _mergeYear(m) {
+    const y = String(m.year || "").trim();
+    return /^\d{4}$/.test(y) ? y : "";
+}
+// Judul WP lebih bersih dari judul yang sudah ada? Judul HTML kadang
+// turunan slug ("The Green Inferno Sub Indonesia") sementara judul WP
+// bersih ("The Green Inferno (2013)") — dipakai untuk memperkaya judul
+// saat slug-nya sama (02 Des: listing sadis menampilkan judul kotor).
+function _mergeBetterTitle(nw, cur) {
+    const junk = /\b(sub indo|sub indonesia|subtitle indonesia|download film|full movie|nonton|streaming|bluray|web-?dl)\b/i;
+    const nwT = String(nw || ""), curT = String(cur || "");
+    if (!nwT || nwT === curT) return false;
+    const nwJunk = junk.test(nwT), curJunk = junk.test(curT);
+    if (curJunk && !nwJunk) return true;
+    const hasYear = (t) => /\(\d{4}\)/.test(t);
+    if (hasYear(nwT) && !hasYear(curT) && !nwJunk) return true;
+    return false;
+}
 function mergeWpMovies(existing, wpMovies, sourceName) {
-    const norm = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    const seen = new Set((existing || []).map((m) => `${m.slug || ""}|${norm(m.title)}`));
     const out = (existing || []).slice();
+    const byTitle = new Map(); // titleKey -> [index di out]
+    const bySlug = new Set();
+    const bySlugIdx = new Map(); // slug -> index di out
+    for (let i = 0; i < out.length; i++) {
+        const m = out[i];
+        if (m.slug && m.slug !== "N/A") { bySlug.add(m.slug); bySlugIdx.set(m.slug, i); }
+        const k = _mergeTitleKey(m);
+        if (k) {
+            if (!byTitle.has(k)) byTitle.set(k, []);
+            byTitle.get(k).push(i);
+        }
+    }
     for (const m of wpMovies || []) {
         if (!m.slug || m.slug === "N/A") continue;
-        const key = `${m.slug}|${norm(m.title)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+        if (bySlug.has(m.slug)) {
+            // Slug sama = film sama, tapi judul yang ada bisa kotor
+            // (judul HTML turunan slug) sementara judul WP bersih —
+            // perkaya judul/tahun/poster yang ada, slug & sumber tetap.
+            const idx = bySlugIdx.get(m.slug);
+            if (idx !== undefined && _mergeBetterTitle(m.title, out[idx].title)) {
+                const cur = out[idx];
+                const oldKey = _mergeTitleKey(cur);
+                const enriched = { ...cur, title: m.title };
+                if (m.year && !cur.year) enriched.year = m.year;
+                if ((!cur.images || cur.images === "N/A") && m.images && m.images !== "N/A") enriched.images = m.images;
+                out[idx] = enriched;
+                const newKey = _mergeTitleKey(enriched);
+                if (newKey && newKey !== oldKey) {
+                    const arr = byTitle.get(oldKey);
+                    if (arr) { const p = arr.indexOf(idx); if (p >= 0) arr.splice(p, 1); }
+                    if (!byTitle.has(newKey)) byTitle.set(newKey, []);
+                    byTitle.get(newKey).push(idx);
+                }
+            }
+            continue; // slug sama = film sama
+        }
         // Pertahankan `source` yang sudah diset pemanggil (wpAllLatest dkk
         // memberi nama sumber per-base); hanya isi dari sourceName kalau
         // item belum punya. (Bug awal: sourceName undefined menimpa
         // `source` yang sudah ada -> hilang di JSON.)
         const item = { ...m };
         if (item.source || sourceName) item.source = item.source || sourceName;
-        out.push(item);
+        const k = _mergeTitleKey(item);
+        const hits = k ? (byTitle.get(k) || []) : [];
+        // Cari kembaran yang tahunnya cocok (atau salah satu tanpa tahun).
+        let hit = -1;
+        for (const i of hits) {
+            const yCur = _mergeYear(out[i]), yNew = _mergeYear(item);
+            if (!yCur || !yNew || yCur === yNew) { hit = i; break; }
+        }
+        if (hit < 0) {
+            if (k) {
+                if (!byTitle.has(k)) byTitle.set(k, []);
+                byTitle.get(k).push(out.length);
+            }
+            bySlug.add(item.slug);
+            bySlugIdx.set(item.slug, out.length);
+            out.push(item);
+            continue;
+        }
+        const cur = out[hit];
+        if (_mergeBetter(item, cur)) {
+            // Pemenang baru (slug/sumber lebih baik): ganti di tempat.
+            bySlug.delete(cur.slug);
+            bySlugIdx.delete(cur.slug);
+            bySlug.add(item.slug);
+            bySlugIdx.set(item.slug, hit);
+            out[hit] = item;
+        }
+        // Sama / lebih buruk: buang item baru, pertahankan yang ada.
     }
     return out;
+}
+
+// Kunci judul ternormalisasi dari SEMUA item non-idlix di daftar-daftar
+// masukan (HTML + WP lk21official/zonafilm) — dipakai dropIdlixOnly.
+// "Kembaran" dinilai dari daftar GABUNGAN SEBELUM dedup: mergeWpMovies
+// sudah membuang kembaran judul, jadi menilai dari hasil merge akan
+// menyembunyikan SEMUA item idlix yang selamat — termasuk slug bersih
+// (dark-web-2017, search-out-2020, ...) yang resolver zonafilm (D) bisa
+// putar justru karena kembaran zonafilm-nya membuktikan film itu ada di
+// zonafilm. Yang disembunyikan hanya film yang benar-benar tidak ada di
+// sumber lain (tidak ada di lk21asia/layarkaca21/lk21official/zonafilm).
+function nonIdlixTitleKeys(...lists) {
+    const keys = new Set();
+    for (const list of lists) {
+        for (const m of list || []) {
+            if (m.source === "idlix") continue;
+            const k = _mergeTitleKey(m);
+            if (k) keys.add(k);
+        }
+    }
+    return keys;
+}
+
+// Sembunyikan item WP `idlix` yang TIDAK punya kembaran judul di daftar
+// gabungan (idlix tidak punya resolver; film yang benar-benar hanya ada
+// di idlix hampir pasti tidak bisa diputar — pencarian zonafilm by title
+// tidak akan menemukannya). twinKeys = kunci dari nonIdlixTitleKeys
+// (daftar gabungan SEBELUM dedup); kalau tidak diberikan, dihitung dari
+// daftar itu sendiri. Item zonafilm / lk21official / HTML TIDAK disentuh.
+// Kalau ragu (judul kosong / tidak bisa dinilai) -> KEEP.
+function dropIdlixOnly(movies, twinKeys) {
+    let twins = twinKeys;
+    if (!twins) {
+        twins = new Set();
+        for (const m of movies || []) {
+            if (m.source !== "idlix") {
+                const k = _mergeTitleKey(m);
+                if (k) twins.add(k);
+            }
+        }
+    }
+    return (movies || []).filter((m) => {
+        if (m.source !== "idlix") return true;
+        const k = _mergeTitleKey(m);
+        if (!k) return true; // tidak bisa dinilai -> KEEP
+        return twins.has(k);
+    });
+}
+
+// Cari slug film dari judul via WP search (dipakai /play: slug mirror
+// yang dikanonikalisasi kadang kehilangan tahun — mis. open-windows
+// padahal slug aslinya open-windows-2014 — jadi cari slug benar via judul).
+// Prioritas base: lk21official (slug playable) -> zonafilm -> idlix;
+// base pertama yang mengembalikan hasil dipakai. Mengembalikan array
+// slug kandidat (dedup, maks 3). Best-effort, timeout ~5 dtk.
+async function wpSlugByTitle(title, opts) {
+    const timeoutMs = (opts && opts.timeoutMs) || 5000;
+    const deadline = Date.now() + timeoutMs;
+    const q = String(title || "").replace(/\s*\(\d{4}\)\s*$/, "").trim();
+    if (!q) return [];
+    const order = ["lk21official", "zonafilm", "idlix"];
+    const bases = wpBases().sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+    const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+    const out = [];
+    for (const b of bases) {
+        const left = deadline - Date.now();
+        if (left <= 500) break;
+        try {
+            const r = await fetch(`${b.base}wp-json/wp/v2/search?search=${encodeURIComponent(q)}&per_page=3`, {
+                signal: AbortSignal.timeout(Math.min(4000, left)),
+                headers: { "User-Agent": UA, "Referer": b.base },
+            });
+            if (!r.ok) continue;
+            const j = await r.json();
+            for (const x of j || []) {
+                const url = x && x.url;
+                if (!url) continue;
+                const slug = String(url).split("/").filter(Boolean).pop();
+                if (slug && !out.includes(slug)) out.push(slug);
+            }
+            if (out.length) break;
+        } catch (e) { /* base berikut */ }
+    }
+    // Urutkan kandidat berdasarkan tahun (kalau diketahui): slug yang
+    // tahunnya sama persis dulu, lalu tanpa tahun, lalu yang selisihnya
+    // paling kecil. Mencegah kandidat film lain dengan judul sama tapi
+    // tahun jauh (mis. The Green Inferno 1988 vs 2013) dicoba duluan.
+    const y = parseInt((opts && opts.year) || "", 10);
+    if (y) {
+        const score = (s) => {
+            const m = /-(\d{4})$/.exec(s);
+            if (!m) return 1;
+            const d = Math.abs(parseInt(m[1], 10) - y);
+            return d === 0 ? 0 : 2 + d;
+        };
+        out.sort((a, b) => score(a) - score(b));
+    }
+    return out.slice(0, 3);
 }
 
 
@@ -277,7 +498,251 @@ async function wpPostersBySlugs(slugs) {
     return out;
 }
 
+// ===== Resolver zonafilm (02 Des 2026, best-effort) =====
+// Alur: cari post zonafilm (exact slug dulu, lalu WP search by title) ->
+// halaman post (post_id + tab player) -> POST admin-ajax
+// muvipro_player_content -> iframe embed -> ekstrak stream:
+//   (a) vidhide (vidhidepre/vidhidevip): GET halaman embed, unpack packed
+//       JS (Dean Edwards p.a.c.k.e.r, port dari probe9.py), ambil
+//       links.hls2 (.m3u8). PRIORITAS: pola HLS standar.
+//   (b) gdriveplayer (.to/.me): GET embed, dekripsi XOR blob atob dengan
+//       key gdp37748c93390c6b (logika inline script embed — TERBUKTI
+//       02 Des), dua mode: MP4BASE -> progressive MP4
+//       redirect.gdrivecdn.work (res 720 bila MP4_720, else 360), atau
+//       HLS relatif "hlsplaylist.php?...m3u8" (mode gdpNative, resolve
+//       terhadap URL embed).
+//       CATATAN: URL MP4 hasil dekripsi 404 dari IP server pada semua
+//       varian (fresh embed, fresh timestamp, Referer/cookie) —
+//       kemungkinan blokir IP datacenter seperti dramiyos-cdn; dari
+//       HP/residential belum terverifikasi. Karena itu gdriveplayer
+//       dicoba SETELAH vidhide (vidhide dulu supaya film yang punya
+//       keduanya tidak kehilangan jalur HLS-nya).
+// CATATAN UMUM: playlist .m3u8 vidhide JUGA tidak bisa di-fetch dari IP
+// server (TLS handshake ditutup) — URL yang dikembalikan TIDAK di-cek
+// hidupnya (isStreamAlive akan membuang URL yang mungkin jalan dari HP).
+// /play 200 di sini = URL stream berhasil diekstrak, bukan bukti mutlak
+// bisa diputar dari HP. Kembalikan null kalau tidak ketemu (caller lanjut
+// ke jalur berikutnya / 404 normal). Timeout internal ~10 dtk.
+// Mengembalikan { file, kind } ('hls' | 'mp4') atau null.
+
+function _decryptGdp(html) {
+    const m = /var k="([^"]+)",b=atob\("([\s\S]*?)"\)/.exec(html || "");
+    if (!m) return null;
+    const key = m[1];
+    let buf;
+    try { buf = Buffer.from(m[2].replace(/\\\//g, "/"), "base64"); } catch (e) { return null; }
+    let out = "";
+    for (let i = 0; i < buf.length; i++) out += String.fromCharCode(buf[i] ^ key.charCodeAt(i % key.length));
+    return out;
+}
+
+function _gdpStream(decrypted, postUrl, embedUrl) {
+    if (!decrypted) return null;
+    const mp4 = /MP4BASE="([^"]*)"/.exec(decrypted);
+    if (mp4 && mp4[1]) {
+        const res720 = /MP4_720\s*=\s*true/.test(decrypted);
+        const base = mp4[1].replace(/\\\//g, "/");
+        const file = "https:" + base + "&t=" + Date.now() + "&ref=" + encodeURI(postUrl || "") + "&res=" + (res720 ? "720" : "360");
+        return { file: file, kind: "mp4" };
+    }
+    // Mode HLS (gdpNative): HLS = path relatif "hlsplaylist.php?s=...&
+    // idhls=....m3u8" — resolve terhadap URL halaman embed.
+    const hls = /HLS="([^"]+)"/.exec(decrypted);
+    if (hls && hls[1]) {
+        try {
+            const file = new URL(hls[1].replace(/\\\//g, "/"), embedUrl || "https://gdriveplayer.to/").toString();
+            if (/\.m3u8/i.test(file) || /hlsplaylist/i.test(file)) return { file: file, kind: "hls" };
+        } catch (e) { /* bukan URL valid */ }
+    }
+    return null;
+}
+
+// Apakah judul hit pencarian WP sama dengan judul yang dicari, sesudah
+// normalisasi (abaikan tahun, tanda baca/apostrof, dan kata SEO)? Dipakai
+// zonafilmStream agar pencarian by title tidak mengembalikan film lain
+// yang kebetulan mengandung kata kunci (mis. "Dark Web: Cicada 3301"
+// untuk "Dark Web", atau "Unfriended: Dark Web" untuk "Dark Web").
+function _titleMatch(hitTitle, q) {
+    const seo = new Set(["download", "film", "nonton", "streaming", "sub", "indo", "indonesia", "subtitle", "full", "movie", "bluray", "web", "dl", "batch"]);
+    const norm = (s) => String(s || "").toLowerCase()
+        .replace(/['\u2019`]/g, "")
+        .replace(/[^a-z0-9]+/g, " ")
+        .split(" ").filter(Boolean)
+        .filter((w) => !seo.has(w) && !/^\d{4}$/.test(w));
+    const a = norm(q), b = norm(hitTitle);
+    return a.length > 0 && a.length === b.length && a.every((w, i) => w === b[i]);
+}
+async function zonafilmStream(title, opts) {
+    const timeoutMs = (opts && opts.timeoutMs) || 10000;
+    const deadline = Date.now() + timeoutMs;
+    const left = () => deadline - Date.now();
+    try {
+        const bases = wpBases();
+        const zf = bases.find((b) => b.name === "zonafilm");
+        if (!zf) return null;
+        const base = zf.base;
+        const q = String(title || "").trim();
+        const slug = String((opts && opts.slug) || "").trim();
+        if (!q && !slug) return null;
+        const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+        const get = async (url, referer, ms) => {
+            const t = Math.max(500, Math.min(ms || 8000, left()));
+            if (t <= 500) throw new Error("zonafilm timeout");
+            const r = await fetch(url, { signal: AbortSignal.timeout(t), headers: { "User-Agent": UA, "Referer": referer || base } });
+            if (!r.ok) throw new Error("http " + r.status);
+            return r.text();
+        };
+        // (1) Kandidat post: exact slug dulu (slug mirror listing memang
+        // slug post zonafilm), lalu varian slug mirror SEO, lalu WP search
+        // by title.
+        let hits = [];
+        if (slug) {
+            try {
+                const j = JSON.parse(await get(`${base}wp-json/wp/v2/posts?slug=${encodeURIComponent(slug)}&_fields=id,slug,link`, base, 5000));
+                if (Array.isArray(j)) for (const p of j) if (p && p.link) hits.push({ id: p.id, url: p.link });
+            } catch (e) { /* lanjut ke varian mirror */ }
+        }
+        if (!hits.length && slug) {
+            // Varian slug mirror SEO: slug bersih kadang tidak ada di
+            // zonafilm sementara varian mirror-nya ada (mis. dont-click-2020
+            // vs dont-click-2020-sub-indo-full-movie — pencarian by title
+            // gagal karena apostrof "Don't Click"). Paralel, posts?slug cepat.
+            const variants = [];
+            for (const suf of ["-sub-indo-full-movie", "-sub-indo", "-subtitle-indonesia-full-movie", "-subtitle-indonesia"]) {
+                variants.push(slug + suf, "download-film-" + slug + suf);
+            }
+            try {
+                const res = await Promise.all(variants.map(async (v) => {
+                    try {
+                        const j = JSON.parse(await get(`${base}wp-json/wp/v2/posts?slug=${encodeURIComponent(v)}&_fields=id,slug,link`, base, 4000));
+                        return Array.isArray(j) ? j : [];
+                    } catch (e) { return []; }
+                }));
+                for (const arr of res) for (const p of arr) if (p && p.link) hits.push({ id: p.id, url: p.link });
+            } catch (e) { /* lanjut ke search by title */ }
+        }
+        if (!hits.length && q) {
+            try {
+                const j = JSON.parse(await get(`${base}wp-json/wp/v2/search?search=${encodeURIComponent(q)}&per_page=5`, base, 5000));
+                // Hanya terima hit yang JUDULNYA cocok dengan yang dicari
+                // (02 Des): pencarian WP sering mengembalikan film lain yang
+                // judulnya mengandung kata kunci (mis. "Dark Web: Cicada
+                // 3301" untuk "Dark Web") — memutar embed-nya berarti
+                // memutar FILM YANG SALAH. _titleMatch menolaknya.
+                if (Array.isArray(j)) hits = j.filter((x) => x && x.url && _titleMatch(x.title, q));
+            } catch (e) { return null; }
+        }
+        for (const hit of hits.slice(0, 2)) {
+            if (left() <= 1000) return null;
+            try {
+                // (2) Halaman post -> post_id + tab player.
+                const html = await get(hit.url, base, 8000);
+                let pid = null;
+                const pm = /muvipro_player_content_id[^>]*?data-id="(\d+)"/.exec(html)
+                    || /data-id="(\d+)"/.exec(html);
+                if (pm) pid = pm[1];
+                if (!pid && hit.id) pid = String(hit.id);
+                if (!pid) continue;
+                const tabs = [];
+                const tabRe = /href="#(p\d+)"/g;
+                let tm;
+                while ((tm = tabRe.exec(html))) if (!tabs.includes(tm[1])) tabs.push(tm[1]);
+                if (!tabs.length) tabs.push("p1");
+                // (3) admin-ajax per tab -> kumpulkan SEMUA iframe src dulu
+                // (supaya vidhide bisa diprioritaskan atas gdriveplayer
+                // tanpa tergantung urutan tab). Tab diambil PARALEL
+                // (02 Des: sekuensial 6 tab ~2-4 dtk, paralel ~0,5 dtk).
+                const frags = await Promise.all(tabs.map(async (tab) => {
+                    try {
+                        const t = Math.max(500, Math.min(8000, left()));
+                        if (t <= 500) return "";
+                        const r = await fetch(`${base}wp-admin/admin-ajax.php`, {
+                            signal: AbortSignal.timeout(t),
+                            method: "POST",
+                            headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "Referer": hit.url, "User-Agent": UA },
+                            body: "action=muvipro_player_content&tab=" + encodeURIComponent(tab) + "&post_id=" + encodeURIComponent(pid),
+                        });
+                        if (!r.ok) return "";
+                        return await r.text();
+                    } catch (e) { return ""; }
+                }));
+                const iframes = [];
+                for (const frag of frags) {
+                    const imRe = /<iframe[^>]+src="([^"]+)"/g;
+                    let im;
+                    while ((im = imRe.exec(frag))) iframes.push(im[1]);
+                    if (!iframes.length) {
+                        const u0 = /https?:\/\/[^"'\s<>]+/.exec(frag);
+                        if (u0) iframes.push(u0[0]);
+                    }
+                }
+                // (4a) Embed vidhide -> unpack -> .m3u8 (prioritas).
+                for (const src of iframes) {
+                    if (left() <= 1000) return null;
+                    if (!/vidhide\w*\.com\/v\//i.test(src)) continue;
+                    try {
+                        const emb = await get(src, hit.url, 8000);
+                        const unpacked = _unpackPacker(emb);
+                        const m3u8 = _extractM3u8(unpacked) || _extractM3u8(emb);
+                        if (m3u8) return { file: m3u8, kind: "hls" };
+                    } catch (e) { /* embed mati — coba embed berikut */ }
+                }
+                // (4b) Embed gdriveplayer -> dekripsi XOR -> MP4.
+                for (const src of iframes) {
+                    if (left() <= 1000) return null;
+                    if (!/gdriveplayer\.(to|me|io)\/embed2\.php/i.test(src)) continue;
+                    try {
+                        const full = src.startsWith("//") ? "https:" + src : src;
+                        // gdriveplayer.me/.io bermasalah dari IP server —
+                        // token link yang sama berlaku di .to (terbukti
+                        // 02 Des: 200 + var k=), jadi pakai .to saja.
+                        const fullTo = full.replace(/^https:\/\/gdriveplayer\.(me|io)\//i, "https://gdriveplayer.to/");
+                        const emb = await get(fullTo, hit.url, 8000);
+                        const s = _gdpStream(_decryptGdp(emb), hit.url, fullTo);
+                        if (s) return s;
+                    } catch (e) { /* embed mati — coba embed berikut */ }
+                }
+            } catch (e) { /* coba kandidat post berikut */ }
+        }
+        return null;
+    } catch (e) { return null; }
+}
+function _unpackPacker(body) {
+    const m = /eval\(function\(p,a,c,k,e,d\)\{.*?\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split/s.exec(body || "");
+    if (!m) return null;
+    let p = m[1];
+    const a = parseInt(m[2], 10), c = parseInt(m[3], 10);
+    const k = m[4].split("|");
+    const digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    const b36 = (n) => {
+        if (n === 0) return "0";
+        let s = "";
+        while (n > 0) { s = digits[n % a] + s; n = Math.floor(n / a); }
+        return s;
+    };
+    for (let i = c - 1; i >= 0; i--) {
+        if (i < k.length && k[i]) {
+            // Replacer function: isi k[i] bisa mengandung `$` (URL) —
+            // jangan sampai ditafsir sebagai pola $&/$' oleh replace.
+            const re = new RegExp("\\b" + b36(i) + "\\b", "g");
+            const val = k[i];
+            p = p.replace(re, () => val);
+        }
+    }
+    return p;
+}
+
+
+function _extractM3u8(text) {
+    if (!text) return null;
+    const urls = [...String(text).matchAll(/https?:\/\/[^"'\\\s<>]+/g)].map((m) => m[0]);
+    return urls.find((u) => /\.m3u8(\?|$)/i.test(u) && /hls2/i.test(u))
+        || urls.find((u) => /\.m3u8(\?|$)/i.test(u))
+        || null;
+}
+
 module.exports = {
     wpBases, wpLatest, wpSearch, wpByCategory, wpByYear, mergeWpMovies, wpPostersBySlugs,
-    wpTitleBySlug, cleanTitle,
+    wpTitleBySlug, cleanTitle, dropIdlixOnly, nonIdlixTitleKeys, wpSlugByTitle, zonafilmStream,
+    _titleMatch,
 };

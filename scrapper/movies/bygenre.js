@@ -1,5 +1,5 @@
 const { fetchListings, isPrimaryBase } = require("../bases");
-const { wpBases, wpByCategory, mergeWpMovies, wpPostersBySlugs } = require("./wpsource");
+const { wpBases, wpByCategory, mergeWpMovies, wpPostersBySlugs, dropIdlixOnly, nonIdlixTitleKeys } = require("./wpsource");
 require("dotenv").config()
 
 async function getMovieByGenre(genreid, page = 1){
@@ -38,7 +38,7 @@ async function getMovieByGenre(genreid, page = 1){
             throw e;
         }
         const wpMovies = await wpPromise;
-        const movies = mergeWpMovies(baseRes.movies, wpMovies);
+        const movies = dropIdlixOnly(mergeWpMovies(baseRes.movies, wpMovies), nonIdlixTitleKeys(baseRes.movies, wpMovies));
         // Isi poster yang kosong ("N/A") dari listing HTML text-only (idlix.bar):
         // ambil featured image via WP API berdasarkan slug. Hanya yang "N/A"
         // yang diisi; yang sudah punya poster tidak disentuh.

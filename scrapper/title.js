@@ -47,4 +47,31 @@ function cleanTitle(raw, slug) {
     return t;
 }
 
-module.exports = { cleanTitle };
+// canonicalSlug(slug) — buang prefix/suffix SEO dari slug mirror supaya
+// /play bisa resolve ke slug bersih yang (kemungkinan) punya player
+// (mis. "download-film-hacker-2019-sub-indo" -> "hacker-2019").
+// Ulangi sampai stabil: slug mirror nyata menumpuk junk di kedua ujung,
+// mis. "searching-sub-indo-download-film-nonton-streaming" -> "searching"
+// atau "download-film-china-reborn-2018-full-movie-sub-indo" ->
+// "china-reborn-2018". Idempotent: canonical(canonical(s)) === canonical(s).
+// Dipakai /play: coba canonical dulu, gagal -> fallback ke slug asli.
+function canonicalSlug(slug) {
+    let s = String(slug || "");
+    const prefixes = [/^download-film-/i, /^download-/i, /^nonton-/i, /^streaming-/i];
+    const suffixes = [
+        /-sub-indo-full-movie$/i, /-sub-indonesia-full-movie$/i,
+        /-subtitle-indonesia-full-movie$/i, /-subtitle-indonesia$/i,
+        /-sub-indonesia$/i, /-sub-indo$/i, /-full-movie$/i,
+        /-nonton-streaming$/i, /-download-film$/i, /-download$/i,
+        /-streaming$/i, /-nonton$/i, /-bluray$/i, /-web-dl$/i,
+    ];
+    for (let i = 0; i < 8; i++) {
+        const before = s;
+        for (const re of prefixes) s = s.replace(re, "");
+        for (const re of suffixes) s = s.replace(re, "");
+        if (s === before) break;
+    }
+    return s;
+}
+
+module.exports = { cleanTitle, canonicalSlug };

@@ -1,5 +1,5 @@
 const { fetchListings } = require("../bases");
-const { wpBases, wpByYear, mergeWpMovies } = require("./wpsource");
+const { wpBases, wpByYear, mergeWpMovies, dropIdlixOnly, nonIdlixTitleKeys } = require("./wpsource");
 require("dotenv").config()
 
 async function getMovieByYears(yearsid, page = 1) {
@@ -34,7 +34,7 @@ async function getMovieByYears(yearsid, page = 1) {
         const wpMovies = await wpPromise;
         return {
             total_pages: baseRes.total_pages,
-            movies: mergeWpMovies(baseRes.movies, wpMovies)
+            movies: dropIdlixOnly(mergeWpMovies(baseRes.movies, wpMovies), nonIdlixTitleKeys(baseRes.movies, wpMovies))
         };
 
     } catch(err){

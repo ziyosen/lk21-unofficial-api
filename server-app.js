@@ -4,8 +4,8 @@ const { ambil } = require("./scrapper/fetcher");
 const { gdframeResolve } = require("./scrapper/gdframe");
 const { byseResolve } = require("./scrapper/movies/byse");
 const { movieBases } = require("./scrapper/bases");
-const { cleanTitle } = require("./scrapper/title");
-const { wpTitleBySlug } = require("./scrapper/movies/wpsource");
+const { cleanTitle, canonicalSlug } = require("./scrapper/title");
+const { wpTitleBySlug, zonafilmStream, wpSlugByTitle } = require("./scrapper/movies/wpsource");
 const cors = require("cors");
 const morgan = require("morgan");
 require("dotenv").config();
@@ -327,7 +327,7 @@ async function seriesFallbackPlay(slug) {
     } catch (e) { return null; }
 }
 
-async function resolveMoviePlay(slug) {
+async function resolveMoviePlayInner(slug) {
     try {
         /* Deteksi redirect-stub DINI (2 Des 2026): tv12/<slug> untuk banyak
            judul series/film kini hanya halaman "Anda akan dialihkan ke Lk21
@@ -442,6 +442,19 @@ async function resolveMoviePlay(slug) {
             if (mv && mv.file) {
                 warmPlayCache(mv.file); // head start: panaskan segmen sebelum player minta
                 return { code: 200, body: { status: true, title: mv.title || slug, poster: mv.poster || null, hls: hlsUrl(mv.file), direct: mv.file } };
+            }
+        } catch (e) { /* lanjut ke jalur berikut */ }
+        // Resolver zonafilm (02 Des 2026, best-effort): vidhide dulu lalu
+        // gdriveplayer, SETELAH rantai lk21asia supaya film yang sudah
+        // jalan tidak melambat. Playlist vidhide / MP4 gdriveplayer TIDAK
+        // bisa di-fetch dari IP server -> JANGAN warmPlayCache di sini;
+        // cukup allowDynamicHost supaya /hls?u=... tidak 403 saat player
+        // (HP) memintanya.
+        try {
+            const zf = await zonafilmStream(cleanTitle("", slug), { timeoutMs: 10000, slug: slug });
+            if (zf && zf.file) {
+                allowDynamicHost(zf.file);
+                return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(zf.file), direct: zf.file, kind: zf.kind || streamKind(zf.file), provider: "zonafilm-" + (zf.kind === "mp4" ? "gdriveplayer" : "vidhide") } };
             }
         } catch (e) { /* lanjut ke jalur berikut */ }
         // Coba film dulu (tv12), lalu series (tv9) — katalog mencampur keduanya.
@@ -590,6 +603,42 @@ async function resolveMoviePlay(slug) {
     } catch (err) {
         return { code: 500, body: { status: false, message: err.message } };
     }
+}
+
+// /play (02 Des 2026): slug mirror (download-film-...-sub-indo) dicoba
+// dulu versi kanoniknya (canonicalSlug); gagal -> cari slug benar via
+// judul (WP search: kanonik kadang kehilangan tahun, mis. open-windows
+// padahal slug aslinya open-windows-2014); gagal -> fallback ke slug asli.
+// Aditif: rewrite hanya bila canonical berbeda; canonical dari canonical
+// = dirinya sendiri (tidak ada rekursi). Tiap percobaan dibatasi soft
+// timeout supaya total tetap di bawah race 30 dtk di route (percobaan
+// yang kehabisan waktu dibiarkan jalan di background seperti pola race
+// yang sudah ada). Cache route memakai slug yang diminta user sebagai
+// key, value = hasil resolve canonical/discovery.
+function withTimeout(promise, ms) {
+    let t;
+    const timeout = new Promise((resolve) => {
+        t = setTimeout(() => resolve({ code: 408, body: { status: false, message: "timeout" } }), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
+}
+async function resolveMoviePlay(slug) {
+    const canon = canonicalSlug(slug);
+    if (canon && canon !== slug) {
+        const r = await withTimeout(resolveMoviePlayInner(canon), 15000);
+        if (r && r.code === 200) return r;
+        try {
+            const title = cleanTitle("", canon);
+            const ym = /\((\d{4})\)/.exec(title);
+            const cands = await wpSlugByTitle(title, { timeoutMs: 5000, year: ym ? ym[1] : "" });
+            for (const cand of (cands || []).slice(0, 2)) {
+                if (!cand || cand === canon || cand === slug) continue;
+                const r2 = await withTimeout(resolveMoviePlayInner(cand), 12000);
+                if (r2 && r2.code === 200) return r2;
+            }
+        } catch (e) { /* lanjut ke fallback slug asli */ }
+    }
+    return resolveMoviePlayInner(slug);
 }
 
 app.get("/movies/:slug/play", async (req, res) => {
