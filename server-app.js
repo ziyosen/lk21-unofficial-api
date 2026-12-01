@@ -798,8 +798,13 @@ app.get("/movies/countries", async (_, res) => {
 app.get("/movies/genre/:genre", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
+        const ck = "movies-genre:" + req.params.genre + ":" + page;
+        const hit = __cacheGet(ck, 600000);
+        if (hit) return res.json(hit);
         const { total_pages, movies } = await getMovieByGenre(req.params.genre, page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: movies });
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: movies };
+        __cacheSet(ck, out);
+        res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -837,8 +842,13 @@ app.get("/series/genres", async (_, res) => {
 app.get("/series/genre/:genre", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
+        const ck = "series-genre:" + req.params.genre + ":" + page;
+        const hit = __cacheGet(ck, 600000);
+        if (hit) return res.json(hit);
         const { total_pages, series } = await getSeriesByGenre(req.params.genre, page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: series });
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        __cacheSet(ck, out);
+        res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -856,8 +866,13 @@ app.get("/series/countries", async (_, res) => {
 app.get("/series/country/:country", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
+        const ck = "series-country:" + req.params.country + ":" + page;
+        const hit = __cacheGet(ck, 600000);
+        if (hit) return res.json(hit);
         const { total_pages, series } = await getSeriesByCountry(req.params.country, page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: series });
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        __cacheSet(ck, out);
+        res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -875,8 +890,13 @@ app.get("/series/years", async (_, res) => {
 app.get("/series/year/:year", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
+        const ck = "series-year:" + req.params.year + ":" + page;
+        const hit = __cacheGet(ck, 600000);
+        if (hit) return res.json(hit);
         const { total_pages, series } = await getSeriesByYears(req.params.year, page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: series });
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        __cacheSet(ck, out);
+        res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
