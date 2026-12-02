@@ -497,8 +497,20 @@ async function go(kind){
   try{
     const d=await jget(cfg.api);
     const seen=new Set(); const items=(d.results||[]).filter(x=>!seen.has(x.href)&&seen.add(x.href));
-    v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${items.length} pilihan</p></div>
-      <div class="chips">${items.map(x=>`<button class="chip" onclick="goCat('${cfg.mk(x.href)}','${esc(cfg.head+' — '+x.name).replace(/'/g,"\\'")}')">${esc(x.name)}</button>`).join('')}</div>`;
+    const chip=x=>`<button class="chip" onclick="goCat('${cfg.mk(x.href)}','${esc(cfg.head+' — '+x.name).replace(/'/g,"\\'")}')">${esc(x.name)}</button>`;
+    // Genre dewasa (18+/semi) punya rumah tersendiri — dipisah dari genre umum (02 Des 2026).
+    if(kind==='genre'){
+      const ADULT=['18','adult','semi','semi-jepang','semi-philippines','semi-korea','terlarang'];
+      const dewasa=items.filter(x=>ADULT.includes(String(x.href||'').toLowerCase()));
+      const umum=items.filter(x=>!ADULT.includes(String(x.href||'').toLowerCase()));
+      v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${umum.length} pilihan</p></div>
+      <div class="chips">${umum.map(chip).join('')}</div>
+      ${dewasa.length?`<div class="pagehead" style="padding-top:26px"><h1>18+ / Dewasa</h1><p>Khusus dewasa · ${dewasa.length} pilihan</p></div>
+      <div class="chips">${dewasa.map(chip).join('')}</div>`:''}`;
+    } else {
+      v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${items.length} pilihan</p></div>
+      <div class="chips">${items.map(chip).join('')}</div>`;
+    }
   }catch(e){v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>Gagal: ${esc(e.message)}</p></div>`}
 }
 function setNav(id){
