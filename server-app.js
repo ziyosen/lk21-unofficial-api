@@ -53,6 +53,15 @@ function streamKind(fileUrl) {
     return /\.mp4(\?|$)/i.test(fileUrl || '') ? 'mp4' : 'hls';
 }
 
+// File sharer yang terbukti SALAH ISI (3 Des 2026): label/nama file cocok
+// dengan judulnya tapi durasi/isi film lain — mis. Solo Leveling:
+// ReAwakening dilayani file 90 menit padahal film aslinya ~116 menit.
+// Dilewati supaya rantai jatuh ke resolver berikut (movieMuvipro/vidara).
+// Tambah entri baru di sini kalau ada file salah isi lain yang terkonfirmasi.
+const SHARER_BAD_FILES = new Set([
+    "https://seneng.store/v/driveid-199706-webrip-1080-terbit21-com-solo-leveling-reawakening-2024.m3u8",
+]);
+
 // Jalur baru (tema lk21official.website): sharer.link 540.php -> m3u8 langsung.
 // POST movie=<slug> dgn Referer; balas JSON {success, player, data:[{file,label,type}]}.
 async function sharerHls(slug) {
@@ -72,7 +81,7 @@ async function sharerHls(slug) {
     });
     const j = await resp.json();
     if (!j || !j.success || !Array.isArray(j.data) || !j.data.length) return null;
-    const cands = j.data.filter(function (x) { return x && x.file && /\.(m3u8|mp4)(\?|$)/i.test(x.file); });
+    const cands = j.data.filter(function (x) { return x && x.file && /\.(m3u8|mp4)(\?|$)/i.test(x.file) && !SHARER_BAD_FILES.has(x.file); });
     if (!cands.length) return null;
     const src = cands.find(function (x) { return /540/.test(x.label || ""); }) || cands[0];
     if (!src || !src.file) return null;
