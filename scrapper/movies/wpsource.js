@@ -1,6 +1,6 @@
 // wpsource.js — sumber film WordPress via wp-json (lk21official.cloud +
-// idlix.bar + zonafilm.shop), sebagai sumber ke-3/ke-4/ke-5 Zona Cinema
-// (28 Nov 2026).
+// idlix.bar + zonafilm.shop + film21.biz), sebagai sumber ke-3/ke-4/ke-5/ke-6
+// Zona Cinema (28 Nov 2026; film21 ditambah 02 Des 2026).
 // Dipakai listing/search/genre/year. Poster diambil dari featured media
 // (batch /wp/v2/media), genre dari nama kategori (batch /wp/v2/categories).
 //
@@ -18,6 +18,11 @@
 //   di-fetch dari IP server (TLS ditutup) — /play 200 = URL berhasil
 //   diekstrak, bukan bukti mutlak bisa diputar dari HP. Host gdriveplayer
 //   (5/5 film, JS obfuscate 26KB) BELUM ter-decode — follow-up.
+// - film21: KATALOG SAJA (02 Des 2026). Stream-nya morencius (VidHide
+//   white-label, JS packed + token CDN, tidak terjangkau dari VM; satu
+//   embed terbukti links.hls2=null/mati). /play judul film21-only akan
+//   404 seperti judul tanpa player lainnya. Morencius off-limits
+//   (keputusan lama) — resolver morencius TIDAK dibuat tanpa kata Bos.
 "use strict";
 const { ambil } = require("../fetcher");
 const { cleanTitle, canonicalSlug } = require("../title");
@@ -27,6 +32,7 @@ function wpBases() {
         { name: "lk21official", env: "LK21_BASE_MOVIE_3" },
         { name: "idlix", env: "LK21_BASE_MOVIE_4" },
         { name: "zonafilm", env: "LK21_BASE_MOVIE_5" },
+        { name: "film21", env: "LK21_BASE_MOVIE_6" },
     ];
     const out = [];
     for (const d of defs) {
