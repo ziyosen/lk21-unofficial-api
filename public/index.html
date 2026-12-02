@@ -696,6 +696,8 @@ async function playMovie(slug){
         hlsInst.on(Hls.Events.MANIFEST_PARSED,()=>v.play().catch(()=>{}));
         hlsInst.on(Hls.Events.ERROR,(_,d)=>{
           if(!d.fatal)return;
+          const deadSrc=d.details==='manifestLoadError'||d.details==='manifestLoadTimeOut'||d.details==='manifestParsingError';
+          if(deadSrc){try{hlsInst.destroy()}catch(e){}hlsInst=null;st.textContent='Video tidak tersedia — sumbernya sudah tidak bisa diputar. Coba judul lain ya.';return;}
           if(window.__playRetry<2&&u===srcProxy){window.__playRetry++;st.textContent='Koneksi kurang stabil — ambil sumber baru...';setTimeout(()=>playMovie(slug),800);}
           else st.textContent='Sumber bermasalah — klik Putar lagi atau coba judul lain.';
         });
