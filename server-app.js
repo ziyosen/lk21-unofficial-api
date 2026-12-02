@@ -268,11 +268,14 @@ const PLAY_DEADLINE_MS = 30000;
 // Cache hasil resolve /play (2026-12-02): film vidara-only butuh ~14 dtk
 // untuk resolve (lk21asia -> admin-ajax -> vidara /api/stream, sekuensial).
 // Token vidara terbukti masih valid setelah ~5 mnt (dan umumnya berjam-jam),
-// jadi simpan hasil resolve sukses selama 30 mnt — pemutaran ulang film
-// yang sama jadi instan. Hanya cache 200; 404 tidak di-cache (player film
-// bisa muncul belakangan). ?fresh=1 memaksa resolve baru.
-const PLAY_CACHE_TTL_MS = 30 * 60 * 1000;
-const PLAY_CACHE_MAX = 500;
+// jadi simpan hasil resolve sukses selama 120 mnt (2 jam) — pemutaran ulang
+// film yang sama jadi instan. TTL 120 mnt memberi warmer (tiap 20 mnt) 6x
+// kesempatan refresh sebelum entri kedaluwarsa, jadi satu run warmer yang
+// gagal/blip tidak lagi membuat film dingin. Hanya cache 200; 404 tidak
+// di-cache (player film bisa muncul belakangan; 404 total masuk blacklist
+// 6 jam terpisah). ?fresh=1 memaksa resolve baru.
+const PLAY_CACHE_TTL_MS = 120 * 60 * 1000;
+const PLAY_CACHE_MAX = 4000;
 const playCache = new Map(); // slug -> { out, ts }
 function playCacheGet(slug) {
     const e = playCache.get(slug);
@@ -831,7 +834,7 @@ const segIndex = new Map(); // segUrl -> {list, idx}
 // TANPA token, jadi teks yang sudah di-rewrite aman di-cache singkat.
 // Key = URL lengkap (termasuk token) — token berbeda = entri berbeda.
 const M3U8_CACHE_TTL_MS = 5 * 60 * 1000;
-const M3U8_CACHE_MAX = 100;
+const M3U8_CACHE_MAX = 1000;
 const m3u8Cache = new Map(); // url -> { txt, segList, ts }
 function m3u8CacheGet(url) {
     const e = m3u8Cache.get(url);
