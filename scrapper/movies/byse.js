@@ -9,7 +9,20 @@
 // Dipakai sebagai SATU JALUR LAGI di /play + /stream, setelah
 // sharer/vidara/gdframe gagal, atau untuk film yang embed-nya bysesayeveum.
 // JANGAN ganti resolver yang sudah ada.
+//
+// UPDATE 02 Des 2026 — difficulty PoW naik 16 -> 24 (server byse).
+// Solver sekuensial ~123k hash/dtk butuh ~136 dtk (ekspektasi) untuk diff 24,
+// jauh di atas deadline /play 30 dtk -> resolver "hilang" (selalu timeout).
+// Perbaikan: (1) solver PARALEL via worker_threads (4 vCPU, ~4x);
+// (2) cache token PERSISTEN di file (.byse-tokens.json) supaya token
+// selamat dari restart + bisa di-pre-warm; (3) byseResolve memakai cache
+// file dulu, baru solve paralel sebagai fallback.
 "use strict";
+
+const fs = require("fs");
+const path = require("path");
+let Worker = null;
+try { ({ Worker } = require("worker_threads")); } catch (e) { Worker = null; }
 
 // ---------------------------------------------------------------------------
 // PoW: hash custom "gr" + solver "Er" (port dari pow-DEJGtdh2.js bundle).
@@ -94,6 +107,106 @@ async function _solvePow(nonce, difficulty, budgetMs) {
         if (Date.now() - start > budget) return null;
         await _yield();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Solver PARALEL via worker_threads (02 Des 2026, difficulty 24).
+// Bagi ruang counter ke N worker (worker w mencari s = w, w+N, w+2N, ...).
+// Worker pertama yang menemukan solusi menang; sisanya dimatikan.
+// Mengembalikan String(solusi) atau null kalau semua worker kehabisan budget.
+// Fallback ke _solvePow sekuensial kalau worker_threads tidak tersedia.
+// ---------------------------------------------------------------------------
+async function solvePowParallel(nonce, difficulty, budgetMs, numWorkers) {
+    if (difficulty <= 0) return "0";
+    if (!Worker) return _solvePow(nonce, difficulty, budgetMs);
+    const budget = budgetMs || 20000;
+    const n = Math.max(1, Math.min(8, numWorkers || 4));
+    const workerFile = path.join(__dirname, "byse-pow-worker.js");
+    if (!fs.existsSync(workerFile)) return _solvePow(nonce, difficulty, budgetMs);
+    return new Promise((resolve) => {
+        let done = false;
+        const workers = [];
+        const finish = (sol) => {
+            if (done) return;
+            done = true;
+            for (const w of workers) { try { w.terminate(); } catch (e) {} }
+            resolve(sol || null);
+        };
+        const timer = setTimeout(() => finish(null), budget + 500);
+        // Jangan tahan proses hanya karena timer ini (server boleh mati).
+        if (timer && typeof timer.unref === "function") timer.unref();
+        for (let i = 0; i < n; i++) {
+            let w;
+            try {
+                w = new Worker(workerFile, { workerData: { nonce, difficulty, start: i, step: n, budgetMs: budget } });
+            } catch (e) { continue; }
+            workers.push(w);
+            w.on("message", (m) => { if (m && m.solution) finish(m.solution); });
+            w.on("error", () => { /* worker mati -> tunggu yang lain */ });
+            w.on("exit", () => {
+                if (!done && workers.every((x) => {
+                    // worker_threads tidak ekspos status keluar yang rapi;
+                    // cukup andalkan timer + pesan. (Tidak ada aksi.)
+                    return false;
+                })) { /* noop */ }
+            });
+        }
+        if (!workers.length) { clearTimeout(timer); _solvePow(nonce, difficulty, budgetMs).then(resolve); return; }
+        // Kalau semua worker keluar tanpa solusi, timer di atas yang menutup.
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Cache token captcha PERSISTEN di file (02 Des 2026).
+// Token berlaku 1800 dtk; cache memori hilang saat service restart, tapi
+// file ini selamat — /play bisa pakai token hasil pre-warm tanpa PoW ulang.
+// Format: { "<code>": { "token": "...", "expiresAt": <ms epoch> } }.
+// Tulis atomik (tmp + rename) supaya tidak rusak kalau proses mati di tengah.
+// ---------------------------------------------------------------------------
+const TOKEN_FILE = path.join(__dirname, "..", "..", ".byse-tokens.json");
+
+function _readTokenFile() {
+    try {
+        const raw = fs.readFileSync(TOKEN_FILE, "utf8");
+        const j = JSON.parse(raw);
+        return (j && typeof j === "object") ? j : {};
+    } catch (e) { return {}; }
+}
+
+function _writeTokenFile(obj) {
+    try {
+        const tmp = TOKEN_FILE + ".tmp-" + process.pid;
+        fs.writeFileSync(tmp, JSON.stringify(obj), "utf8");
+        fs.renameSync(tmp, TOKEN_FILE);
+    } catch (e) { /* cache file gagal ditulis -> lanjut tanpa cache file */ }
+}
+
+function getCachedToken(code) {
+    const mem = _tokenCache.get(code);
+    if (mem && mem.expiresAt > Date.now() + 60000) return mem.token;
+    const file = _readTokenFile()[code];
+    if (file && file.token && file.expiresAt > Date.now() + 60000) {
+        _tokenCache.set(code, { token: file.token, expiresAt: file.expiresAt });
+        return file.token;
+    }
+    return null;
+}
+
+function setCachedToken(code, token, expiresInSec) {
+    const expiresAt = Date.now() + (expiresInSec || 1800) * 1000;
+    _tokenCache.set(code, { token, expiresAt });
+    const all = _readTokenFile();
+    all[code] = { token, expiresAt };
+    // Batasi ukuran file (buang entri kedaluwarsa + paling lama 200 entri).
+    const now = Date.now();
+    for (const k of Object.keys(all)) if (!all[k] || all[k].expiresAt <= now) delete all[k];
+    const keys = Object.keys(all);
+    if (keys.length > 200) {
+        keys.sort((a, b) => (all[a].expiresAt || 0) - (all[b].expiresAt || 0));
+        for (const k of keys.slice(0, keys.length - 200)) delete all[k];
+    }
+    _writeTokenFile(all);
+    return expiresAt;
 }
 
 // ---------------------------------------------------------------------------
@@ -210,21 +323,22 @@ async function byseResolve(embedUrl, parentUrl, opts) {
     const info = byseEmbedInfo(embedUrl);
     if (!info) throw new Error("byse: embed URL tidak dikenali");
     const origin = info.origin, code = info.code;
-    const powBudgetMs = (opts && opts.powBudgetMs) || 10000;
+    // Budget PoW 20 dtk (dulu 10 dtk): difficulty 24 butuh ~34 dtk ekspektasi
+    // dengan 4 worker; 20 dtk memberi peluang ~44% inline, sisanya
+    // ditolong cache token (pre-warm). Jangan naikkan melewati deadline /play.
+    const powBudgetMs = (opts && opts.powBudgetMs) || 20000;
 
-    let token = null;
-    const cached = _tokenCache.get(code);
-    if (cached && cached.expiresAt > Date.now() + 60000) token = cached.token;
+    let token = getCachedToken(code);
 
     if (!token) {
         const cap = await _byseCaptcha(code, origin, parentUrl);
         const difficulty = parseInt(cap.pow_difficulty, 10) || 16;
-        const solution = await _solvePow(cap.pow_nonce, difficulty, powBudgetMs);
+        const solution = await solvePowParallel(cap.pow_nonce, difficulty, powBudgetMs);
         if (solution === null) throw new Error("byse: PoW gagal / timeout");
         const ver = await _byseVerifyCaptcha(code, cap.pow_token, solution, origin, parentUrl);
         token = ver.token;
         const expIn = parseInt(ver.expires_in, 10) || 1800;
-        _tokenCache.set(code, { token, expiresAt: Date.now() + expIn * 1000 });
+        setCachedToken(code, token, expIn);
     }
 
     const playback = await _bysePlayback(code, token, origin, parentUrl);
@@ -235,4 +349,58 @@ async function byseResolve(embedUrl, parentUrl, opts) {
     return { hls: best.url, label: best.label || "1080p", sources, title: data.title || null };
 }
 
-module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow };
+// ---------------------------------------------------------------------------
+// Background refresher token byse (02 Des 2026).
+// Token captcha berlaku 1800 dtk dan PoW diff 24 butuh ~34 dtk (4 worker)
+// — terlalu lama untuk /play inline yang andal. Maka token di-pre-warm +
+// di-refresh berkala di background (bukan cron sistem, melainkan interval
+// di dalam proses server), disimpan di file cache. /play tinggal pakai
+// token cache (cepat) dan hanya solve inline kalau cache dingin.
+// Daftar target dibaca dari byse-targets.json (zona-cinema root):
+//   [ { "slug": "...", "embed": "https://.../e/<code>/", "parent": "https://layarkaca21.city/<slug>/" } ]
+// startByseWarmer() aman dipanggil berkali-kali (hanya jalan sekali).
+// ---------------------------------------------------------------------------
+const TARGETS_FILE = path.join(__dirname, "..", "..", "byse-targets.json");
+let _warmerStarted = false;
+
+function _readTargets() {
+    try {
+        const j = JSON.parse(fs.readFileSync(TARGETS_FILE, "utf8"));
+        return Array.isArray(j) ? j.filter((t) => t && t.embed) : [];
+    } catch (e) { return []; }
+}
+
+async function refreshByseToken(embedUrl, parentUrl) {
+    const info = byseEmbedInfo(embedUrl);
+    if (!info) return null;
+    // Skip kalau token masih berlaku >10 menit (hemat PoW).
+    const cur = getCachedToken(info.code);
+    if (cur) return cur;
+    const cap = await _byseCaptcha(info.code, info.origin, parentUrl);
+    const difficulty = parseInt(cap.pow_difficulty, 10) || 16;
+    const solution = await solvePowParallel(cap.pow_nonce, difficulty, 120000, 4);
+    if (solution === null) throw new Error("byse warm: PoW gagal / timeout (" + info.code + ")");
+    const ver = await _byseVerifyCaptcha(info.code, cap.pow_token, solution, info.origin, parentUrl);
+    const expIn = parseInt(ver.expires_in, 10) || 1800;
+    setCachedToken(info.code, ver.token, expIn);
+    return ver.token;
+}
+
+function startByseWarmer() {
+    if (_warmerStarted) return false;
+    _warmerStarted = true;
+    const runOnce = async () => {
+        const targets = _readTargets();
+        for (const t of targets) {
+            try { await refreshByseToken(t.embed, t.parent || null); }
+            catch (e) { /* gagal -> biarkan, /play akan coba inline */ }
+        }
+    };
+    // Pre-warm segera di background (jangan blokir startup server).
+    setTimeout(() => { runOnce().catch(() => {}); }, 5000);
+    const iv = setInterval(() => { runOnce().catch(() => {}); }, 15 * 60 * 1000);
+    if (iv && typeof iv.unref === "function") iv.unref();
+    return true;
+}
+
+module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow, solvePowParallel, getCachedToken, setCachedToken, refreshByseToken, startByseWarmer };

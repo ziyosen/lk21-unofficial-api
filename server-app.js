@@ -2,7 +2,10 @@ const express = require("express");
 const cheerio = require("cheerio");
 const { ambil } = require("./scrapper/fetcher");
 const { gdframeResolve } = require("./scrapper/gdframe");
-const { byseResolve } = require("./scrapper/movies/byse");
+const { byseResolve, startByseWarmer } = require("./scrapper/movies/byse");
+// Pre-warm + refresh token captcha byse di background (diff 24 butuh puluhan
+// detik PoW; jangan blokir /play). Daftar target di byse-targets.json.
+try { startByseWarmer(); } catch (e) { console.error("byse warmer gagal start:", e && e.message); }
 const { movieBases } = require("./scrapper/bases");
 const { cleanTitle, canonicalSlug } = require("./scrapper/title");
 const { wpTitleBySlug, zonafilmStream, wpSlugByTitle } = require("./scrapper/movies/wpsource");
