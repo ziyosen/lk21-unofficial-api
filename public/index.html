@@ -697,6 +697,10 @@ function warmPlay(slug){
 }
 async function playMovie(slug, isRetry){
   window.__playRetry=isRetry?window.__playRetry||0:0;
+  /* Patch #3 (saran review Hermes 3 Des): guard re-fetch /play sekali —
+     token direct umumnya 3 jam, jadi sebelum dead-end coba ambil token segar.
+     Reset tiap Putar baru dari user; retry internal (isRetry) tidak mereset. */
+  if(!isRetry) window.__playRefetch=0;
   const box=document.getElementById('playerbox'), st=document.getElementById('vstatus'), v=document.getElementById('vid');
   const bp=document.getElementById('bigplay'), pp=document.getElementById('playerPoster');
   if(!box||!v) return;
@@ -727,6 +731,7 @@ async function playMovie(slug, isRetry){
         if(v._czNativeErr){ try{v.removeEventListener('error',v._czNativeErr)}catch(e){} }
         v._czNativeErr=()=>{
           if(u===srcProxy&&srcDirect){ window.__seekTo=v.currentTime||0; if(st) st.textContent='Jalur proxy bermasalah — pindah ke jalur langsung...'; startSrc(srcDirect); }
+          else if(!window.__playRefetch){ window.__playRefetch=1; if(st) st.textContent='Token sumber kedaluwarsa — ambil sumber baru...'; setTimeout(()=>playMovie(slug,true),800); }
           else if(st){ st.textContent='Sumber bermasalah — klik Putar lagi atau coba judul lain.'; }
         };
         v.addEventListener('error',v._czNativeErr);
@@ -764,12 +769,18 @@ async function playMovie(slug, isRetry){
           if(deadSrc){
             /* Manifest proxy gagal (proxy/domain down) BUKAN akhir — coba direct dulu. */
             if(toDirect('Sumber lewat proxy tidak bisa dimuat — pindah ke jalur langsung...')) return;
+            /* Patch #3: direct ikut gagal — token direct mungkin kedaluwarsa
+               (~3 jam). Re-fetch /play SEKALI untuk token segar sebelum dead-end. */
+            if(!window.__playRefetch){ window.__playRefetch=1; st.textContent='Token sumber kedaluwarsa — ambil sumber baru...'; setTimeout(()=>playMovie(slug,true),800); return; }
             try{hlsInst.destroy()}catch(e){}hlsInst=null;st.textContent='Video tidak tersedia — sumbernya sudah tidak bisa diputar. Coba judul lain ya.';return;
           }
           /* Error fatal segmen/level via proxy → direct dulu sebelum ambil /play baru. */
           if((isFrag||isLevel)&&toDirect('Segmen video bermasalah — pindah ke jalur langsung...')) return;
           if(window.__playRetry<2&&u===srcProxy){window.__playRetry++;st.textContent='Koneksi kurang stabil — ambil sumber baru...';setTimeout(()=>playMovie(slug,true),800);return;}
           if(toDirect('Coba jalur langsung...')) return;
+          /* Patch #3: semua jalur sudah dicoba — re-fetch /play SEKALI untuk
+             token segar sebelum menyerah (guard __playRefetch, cuma sekali). */
+          if(!window.__playRefetch){ window.__playRefetch=1; st.textContent='Token sumber kedaluwarsa — ambil sumber baru...'; setTimeout(()=>playMovie(slug,true),800); return; }
           st.textContent='Sumber bermasalah — klik Putar lagi atau coba judul lain.';
         });
       }else st.textContent='Browser ini tidak mendukung pemutar HLS';
