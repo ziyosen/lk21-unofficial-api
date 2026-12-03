@@ -30,6 +30,7 @@
 const { ambil } = require("../fetcher");
 const { cleanTitle, canonicalSlug } = require("../title");
 const { byseResolve } = require("./byse"); // byse.js hanya butuh fs/path/worker_threads/crypto - tidak ada circular dep
+const { streamtapeResolve, streamtapeEmbedInfo } = require("./streamtape"); // (4d) streamtape -> MP4 (draft Muse, 3 Des)
 
 function wpBases() {
     const defs = [
@@ -713,6 +714,20 @@ async function zonafilmStream(title, opts) {
                         const r = await byseResolve(src, hit.url, { powBudgetMs: budget });
                         if (r && r.hls) return { file: r.hls, kind: "hls", provider: "byse" };
                     } catch (e) { /* embed mati/PoW gagal - coba embed berikut */ }
+                }
+                // (4d) Embed streamtape (3 Des 2026, draft Muse): MP4 progresif
+                // via get_video (regex div botlink/ideoolink/robotlink). Setelah
+                // byse, SEBELUM gdriveplayer (gdriveplayer sering mengembalikan
+                // URL mati dan men-short-circuit). kind:"mp4" WAJIB eksplisit —
+                // streamKind() salah kira 'hls' karena URL get_video tidak
+                // mengandung .mp4. Jangan warmPlayCache: token kedaluwarsa.
+                for (const src of iframes) {
+                    if (left() <= 1000) return null;
+                    if (!streamtapeEmbedInfo(src)) continue;
+                    try {
+                        const r = await streamtapeResolve(src.startsWith("//") ? "https:" + src : src, hit.url, { verify: "soft" });
+                        if (r && r.file) return { file: r.file, kind: "mp4", provider: r.provider, label: r.label, title: r.title, expiresAt: r.expiresAt, verified: r.verified };
+                    } catch (e) { /* embed mati/ekstraksi gagal - coba embed berikut */ }
                 }
                 // (4b) Embed gdriveplayer -> dekripsi XOR -> MP4.
                 for (const src of iframes) {
