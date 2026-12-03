@@ -16,6 +16,8 @@ require("dotenv").config();
 const {
     getGenresMovies,
     getMovieByGenre,
+    getAdultSlugs,
+    isAdultGenreLabel,
     getCountriesMovies,
     getMovieByCountry,
     getYearsMovies,
@@ -1319,6 +1321,17 @@ app.get("/movies/:slug/stream", async (req, res) => {
     }
 });
 
+// Filter dewasa untuk listing umum (03 Des 2026, perintah Bos): pakai
+// denylist yang sama dengan pemisahan genre (bygenre.js getAdultSlugs —
+// slug halaman-1 ketujuh genre dewasa, cache 10 mnt di sana). Kalau
+// denylist gagal/kosong, tetap saring via label genre.
+async function dropAdult(items) {
+    let adultSet = null;
+    try { adultSet = await getAdultSlugs(); } catch (e) { adultSet = null; }
+    if (adultSet && adultSet.size) return (items || []).filter((m) => m && !adultSet.has(m.slug) && !isAdultGenreLabel(m.genre));
+    return (items || []).filter((m) => m && !isAdultGenreLabel(m.genre));
+}
+
 app.get("/search", async (req, res) => {
     try {
         const query = req.query.s;
@@ -1332,7 +1345,8 @@ app.get("/search", async (req, res) => {
         if (shit) return res.json(shit);
 
         const { results, total_pages } = await searchMovie(query, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results };
+        const clean = await dropAdult(results);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: clean };
         __cacheSet(sck, out);
         res.json(out);
     } catch (err) {
@@ -1366,7 +1380,8 @@ app.get("/movies/latest", async (req, res) => {
         const hit = __cacheGet(ck, 300000);
         if (hit) return res.json(hit);
         const { total_pages, movies } = await latestMovies(page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: movies };
+        const clean = await dropAdult(movies);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: clean };
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {

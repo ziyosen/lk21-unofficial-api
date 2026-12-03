@@ -1,6 +1,8 @@
 module.exports = {
     getGenresMovies: require("./genres").getGenresMovies,
     getMovieByGenre: require("./bygenre").getMovieByGenre,
+    getAdultSlugs: require("./bygenre").getAdultSlugs,
+    isAdultGenreLabel: require("./bygenre").isAdultGenreLabel,
     getCountriesMovies: require("./country").getCountriesMovies,
     getMovieByCountry: require("./bycountry").getMovieByCountry,
     getYearsMovies: require("./years").getYearsMovies,

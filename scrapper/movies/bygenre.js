@@ -136,4 +136,6 @@ async function getMovieByGenre(genreid, page = 1){
 module.exports = {
     getMovieByGenre,
     ADULT_GENRE_SLUGS,
+    getAdultSlugs,
+    isAdultGenreLabel,
 }
