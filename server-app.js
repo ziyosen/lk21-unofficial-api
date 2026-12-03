@@ -635,16 +635,11 @@ async function resolveMoviePlayInner(slug) {
         if (/-season-\d+-episode-\d+(?:-\d{4})?$/i.test(slug)) {
             try {
                 let ep = await episodeHls(slug);
-                // Kalau episode ini belum ada playernya (mis. ep1), coba episode
-                // berikutnya dari season yang sama (maks 2x) — seri tetap bisa diputar.
-                if (!ep || !ep.file) {
-                    const mEp = /^(.*-season-(\d+)-episode-)(\d+)((?:-\d{4})?)$/i.exec(slug);
-                    if (mEp) {
-                        for (let k = 1; k <= 2 && (!ep || !ep.file); k++) {
-                            try { ep = await episodeHls(`${mEp[1]}${parseInt(mEp[3], 10) + k}${mEp[4]}`); } catch (e) { /* coba episode berikut */ }
-                        }
-                    }
-                }
+                // TIDAK ada fallback ke episode berikutnya (fix Muse 3 Des, review
+                // Hermes): fallback diam-diam bikin player nampilin judul episode
+                // salah (E1 -> E2, E4 -> E5, terbukti live). Episode tanpa player
+                // jatuh ke resolver lain di bawah untuk episode yang sama; kalau
+                // semuanya gagal, /play 404 jujur -> UI 'belum ada sumber playernya'.
                 if (ep && ep.file) {
                     warmPlayCache(ep.file); // head start: panaskan segmen sebelum player minta
                     return { code: 200, body: { status: true, title: ep.title || slug, poster: ep.poster || null, hls: hlsUrl(ep.file), direct: ep.file, kind: streamKind(ep.file) } };
