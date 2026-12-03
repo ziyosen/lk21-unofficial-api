@@ -502,7 +502,7 @@ const BYSE_WARMER_POW_RETRIES = 1; // 1x retry = 2 tiket PoW
 function _readTargets() {
     try {
         const j = JSON.parse(fs.readFileSync(TARGETS_FILE, "utf8"));
-        return Array.isArray(j) ? j.filter((t) => t && t.embed) : [];
+        return Array.isArray(j) ? j.filter((t) => t && (t.embed || t.slug)) : [];
     } catch (e) { return []; }
 }
 
