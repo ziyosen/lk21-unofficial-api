@@ -358,10 +358,29 @@ async function byseResolve(embedUrl, parentUrl, opts) {
 // token cache (cepat) dan hanya solve inline kalau cache dingin.
 // Daftar target dibaca dari byse-targets.json (zona-cinema root):
 //   [ { "slug": "...", "embed": "https://.../e/<code>/", "parent": "https://layarkaca21.city/<slug>/" } ]
+// Entri boleh tanpa "embed" (hanya "slug") — embed ditemukan dinamis dari
+// post zonafilm (discoverByseEmbed di bawah). Kapasitas: interval 15 mnt,
+// token TTL 30 mnt, refresh SEQUENSIAL, batas dinding run 12 mnt, guard
+// anti-tumpang-tindih (lihat konstanta BYSE_WARMER_* di bawah).
 // startByseWarmer() aman dipanggil berkali-kali (hanya jalan sekali).
 // ---------------------------------------------------------------------------
 const TARGETS_FILE = path.join(__dirname, "..", "..", "byse-targets.json");
 let _warmerStarted = false;
+let _warmerRunning = false;
+
+// Kapasitas warmer (HLS-DEAD 03 Des 2026): interval 15 mnt, token TTL
+// 30 mnt -> tiap target dapat ~2x kesempatan refresh per TTL. Refresh
+// SEQUENSIAL (satu PoW 4-worker dalam satu waktu; dua solve bersamaan
+// hanya berebut CPU yang sama). Satu solve ~34 dtk ekspektasi (diff 24),
+// budget 120 dtk + 1x retry -> run 11 target ~6 mnt ekspektasi. Batas
+// dinding run 12 mnt: target yang belum sempat di-refresh menunggu run
+// berikut (token masih sempat diperbarui sebelum TTL 30 mnt habis di
+// kasus normal). Guard _warmerRunning mencegah dua run tumpang tindih
+// kalau satu run melewati interval.
+const BYSE_WARMER_INTERVAL_MS = 15 * 60 * 1000;
+const BYSE_WARMER_RUN_BUDGET_MS = 12 * 60 * 1000;
+const BYSE_WARMER_POW_BUDGET_MS = 120000;
+const BYSE_WARMER_POW_RETRIES = 1; // 1x retry = 2 tiket PoW
 
 function _readTargets() {
     try {
@@ -376,31 +395,155 @@ async function refreshByseToken(embedUrl, parentUrl) {
     // Skip kalau token masih berlaku >10 menit (hemat PoW).
     const cur = getCachedToken(info.code);
     if (cur) return cur;
-    const cap = await _byseCaptcha(info.code, info.origin, parentUrl);
-    const difficulty = parseInt(cap.pow_difficulty, 10) || 16;
-    const solution = await solvePowParallel(cap.pow_nonce, difficulty, 120000, 4);
-    if (solution === null) throw new Error("byse warm: PoW gagal / timeout (" + info.code + ")");
-    const ver = await _byseVerifyCaptcha(info.code, cap.pow_token, solution, info.origin, parentUrl);
-    const expIn = parseInt(ver.expires_in, 10) || 1800;
-    setCachedToken(info.code, ver.token, expIn);
-    return ver.token;
+    // Retry 1x (HLS-DEAD 03 Des 2026): satu tiket PoW 120 dtk di diff 24
+    // menang ~97%, tapi captcha/verify bisa gagal transient — tiket ke-2
+    // (captcha + nonce BARU) menutup sisa ~3% itu dengan biaya maks +120 dtk
+    // per target. Retry HANYA di warmer: /play inline TIDAK retry (satu
+    // tiket 20 dtk sudah ~44%; tiket ke-2 inline akan makan deadline /play
+    // 15-20 dtk + semaphore — token hangat dari warmer-lah yang membuat
+    // /play cepat, bukan retry inline).
+    let lastErr = null;
+    for (let attempt = 0; attempt <= BYSE_WARMER_POW_RETRIES; attempt++) {
+        try {
+            const cap = await _byseCaptcha(info.code, info.origin, parentUrl);
+            const difficulty = parseInt(cap.pow_difficulty, 10) || 16;
+            const solution = await solvePowParallel(cap.pow_nonce, difficulty, BYSE_WARMER_POW_BUDGET_MS, 4);
+            if (solution === null) throw new Error("byse warm: PoW gagal / timeout (" + info.code + ")");
+            const ver = await _byseVerifyCaptcha(info.code, cap.pow_token, solution, info.origin, parentUrl);
+            const expIn = parseInt(ver.expires_in, 10) || 1800;
+            setCachedToken(info.code, ver.token, expIn);
+            return ver.token;
+        } catch (e) { lastErr = e; /* coba lagi sekali, lalu lempar */ }
+    }
+    throw lastErr || new Error("byse warm: gagal (" + info.code + ")");
+}
+
+// ---------------------------------------------------------------------------
+// Penemuan embed byse dinamis dari post zonafilm (HLS-DEAD 03 Des 2026).
+// byse-targets.json BOLEH berisi entri tanpa "embed" (hanya "slug") —
+// embed-nya dicari saat warmer jalan: WP API posts?slug= (lalu varian
+// slug SEO mirror, pola yang sama dengan zonafilmStream di wpsource.js)
+// -> halaman post -> scan link byse (byselapuix.com/d/<code> ditulis
+// ulang ke /e/<code>, seperti jalur /play; bysesayeveum/n1mwq /e/ apa
+// adanya). Hasil di-memo 6 jam per proses; kalau refresh token gagal,
+// memo dihapus supaya run berikut menemukan ulang (embed bisa berganti).
+// ---------------------------------------------------------------------------
+const BYSE_DISCOVER_MEMO_TTL_MS = 6 * 60 * 60 * 1000;
+const _discoveredEmbeds = new Map(); // slug -> { embed, parent, at }
+
+function _zonafilmBase() {
+    const b = (process.env.LK21_BASE_MOVIE_5 || "https://zonafilm.shop/").trim();
+    return b.endsWith("/") ? b : b + "/";
+}
+
+async function _byseFetchText(url, ms) {
+    const r = await fetch(url, {
+        signal: AbortSignal.timeout(ms || 8000),
+        headers: { "User-Agent": BYSE_UA, "Referer": _zonafilmBase() },
+    });
+    if (!r.ok) throw new Error("http " + r.status);
+    return r.text();
+}
+
+function _extractByseEmbed(html) {
+    if (!html) return null;
+    // byselapuix /d/<code> -> /e/<code> (resolver byse yang sama).
+    let m = /https?:\/\/byselapuix\.com\/d\/([A-Za-z0-9_-]+)/i.exec(html)
+        || /\/\/byselapuix\.com\/d\/([A-Za-z0-9_-]+)/i.exec(html);
+    if (m) return "https://byselapuix.com/e/" + m[1];
+    // bysesayeveum / n1mwq /e/<code> apa adanya.
+    m = /https?:\/\/(bysesayeveum\.com|n1mwq\.org)\/e\/([A-Za-z0-9_-]+)/i.exec(html)
+        || /\/\/(bysesayeveum\.com|n1mwq\.org)\/e\/([A-Za-z0-9_-]+)/i.exec(html);
+    if (m) return "https://" + m[1].toLowerCase() + "/e/" + m[2];
+    return null;
+}
+
+async function discoverByseEmbed(slug) {
+    const s = String(slug || "").trim();
+    if (!s) return null;
+    const memo = _discoveredEmbeds.get(s);
+    if (memo && Date.now() - memo.at < BYSE_DISCOVER_MEMO_TTL_MS) return memo;
+    const base = _zonafilmBase();
+    let hits = [];
+    try {
+        const j = JSON.parse(await _byseFetchText(`${base}wp-json/wp/v2/posts?slug=${encodeURIComponent(s)}&_fields=id,slug,link`, 8000));
+        if (Array.isArray(j)) for (const p of j) if (p && p.link) hits.push({ id: p.id, url: p.link });
+    } catch (e) { /* lanjut ke varian mirror */ }
+    if (!hits.length) {
+        // Varian slug mirror SEO (pola sama dengan zonafilmStream).
+        const variants = [];
+        for (const suf of ["-sub-indo-full-movie", "-sub-indo", "-subtitle-indonesia-full-movie", "-subtitle-indonesia"]) {
+            variants.push(s + suf, "download-film-" + s + suf);
+        }
+        try {
+            const res = await Promise.all(variants.map(async (v) => {
+                try {
+                    const j = JSON.parse(await _byseFetchText(`${base}wp-json/wp/v2/posts?slug=${encodeURIComponent(v)}&_fields=id,slug,link`, 5000));
+                    return Array.isArray(j) ? j : [];
+                } catch (e) { return []; }
+            }));
+            for (const arr of res) for (const p of arr) if (p && p.link) hits.push({ id: p.id, url: p.link });
+        } catch (e) { /* tidak ketemu */ }
+    }
+    for (const hit of hits.slice(0, 2)) {
+        try {
+            const html = await _byseFetchText(hit.url, 8000);
+            const embed = _extractByseEmbed(html);
+            if (embed) {
+                const found = { embed, parent: hit.url, at: Date.now() };
+                _discoveredEmbeds.set(s, found);
+                return found;
+            }
+        } catch (e) { /* coba kandidat post berikut */ }
+    }
+    return null;
 }
 
 function startByseWarmer() {
     if (_warmerStarted) return false;
     _warmerStarted = true;
     const runOnce = async () => {
-        const targets = _readTargets();
-        for (const t of targets) {
-            try { await refreshByseToken(t.embed, t.parent || null); }
-            catch (e) { /* gagal -> biarkan, /play akan coba inline */ }
-        }
+        // Guard: jangan tumpuk dua run kalau satu run melewati interval
+        // (mis. semua PoW timeout). Run yang tertumpuk dilewati diam-diam.
+        if (_warmerRunning) return;
+        _warmerRunning = true;
+        const runDeadline = Date.now() + BYSE_WARMER_RUN_BUDGET_MS;
+        let ok = 0, skipped = 0, failed = 0, discovered = 0, processed = 0;
+        try {
+            const targets = _readTargets();
+            for (const t of targets) {
+                // Batas dinding run 12 mnt: target yang belum sempat
+                // di-refresh menunggu run berikut (token TTL 30 mnt masih
+                // memberi 1x kesempatan lagi sebelum kedaluwarsa).
+                if (Date.now() > runDeadline) { skipped = targets.length - processed; break; }
+                processed++;
+                try {
+                    let embed = t.embed || null;
+                    let parent = t.parent || null;
+                    if (!embed && t.slug) {
+                        const found = await discoverByseEmbed(t.slug);
+                        if (found) { embed = found.embed; parent = found.parent; discovered++; }
+                    }
+                    if (!embed) { failed++; continue; }
+                    const before = getCachedToken(byseEmbedInfo(embed).code);
+                    await refreshByseToken(embed, parent);
+                    if (!before) ok++;
+                } catch (e) {
+                    // Embed bisa berganti / post bisa hilang — hapus memo
+                    // supaya run berikut menemukan ulang, jangan kunci
+                    // embed basi. /play tetap coba inline kalau perlu.
+                    if (t.slug) _discoveredEmbeds.delete(t.slug);
+                    failed++;
+                }
+            }
+        } finally { _warmerRunning = false; }
+        if (ok || failed || discovered) console.log("[byse-warmer] run selesai: token baru=" + ok + " ditemukan=" + discovered + " gagal=" + failed + " terlewat=" + skipped);
     };
     // Pre-warm segera di background (jangan blokir startup server).
     setTimeout(() => { runOnce().catch(() => {}); }, 5000);
-    const iv = setInterval(() => { runOnce().catch(() => {}); }, 15 * 60 * 1000);
+    const iv = setInterval(() => { runOnce().catch(() => {}); }, BYSE_WARMER_INTERVAL_MS);
     if (iv && typeof iv.unref === "function") iv.unref();
     return true;
 }
 
-module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow, solvePowParallel, getCachedToken, setCachedToken, refreshByseToken, startByseWarmer };
+module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow, solvePowParallel, getCachedToken, setCachedToken, refreshByseToken, startByseWarmer, discoverByseEmbed, _extractByseEmbed };

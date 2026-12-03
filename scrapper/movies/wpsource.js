@@ -547,6 +547,37 @@ function _decryptGdp(html) {
     return out;
 }
 
+// Validasi MP4 gdriveplayer sebelum dikembalikan ke /play (HLS-DEAD
+// 03 Des 2026): Range GET bytes=0-1023 ke URL MP4 hasil dekripsi.
+// - 404/410 -> MATI (file Google Drive dihapus / upstream 404) -> false,
+//   pemanggil lanjut ke embed berikut, dan kalau semua habis /play 404
+//   jujur — bukan 200-mati yang mengunci play-cache 2 jam.
+// - 206/200 -> hidup -> true.
+// - Status lain (403/5xx) atau error jaringan/timeout -> true (JANGAN
+//   bunuh): bisa jadi blokir IP datacenter sementara / upstream blip,
+//   sementara dari HP/residential URL yang sama mungkin masih jalan.
+//   Yang kita bunuh hanya 404/410 yang terbukti dari sisi origin.
+// Range GET ~0,3 dtk (1 KB, dibatalkan segera setelah status dibaca —
+// jangan baca body: server yang mengabaikan Range bisa mengirim file
+// utuh). Dipanggil HANYA untuk kind mp4 gdriveplayer; HLS gdpNative
+// tidak divalidasi (tidak bisa di-fetch dari IP server) dan urutan
+// _gdpStream TIDAK diubah (tanpa prefer-HLS).
+async function _verifyMp4Alive(fileUrl, referer) {
+    try {
+        const r = await fetch(fileUrl, {
+            signal: AbortSignal.timeout(3000),
+            headers: {
+                "Range": "bytes=0-1023",
+                "Referer": referer || "https://gdriveplayer.to/",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            },
+        });
+        try { if (r.body) await r.body.cancel(); } catch (e) { /* abaikan */ }
+        if (r.status === 404 || r.status === 410) return false;
+        return true;
+    } catch (e) { return true; }
+}
+
 function _gdpStream(decrypted, postUrl, embedUrl) {
     if (!decrypted) return null;
     const mp4 = /MP4BASE="([^"]*)"/.exec(decrypted);
@@ -730,6 +761,8 @@ async function zonafilmStream(title, opts) {
                     } catch (e) { /* embed mati/ekstraksi gagal - coba embed berikut */ }
                 }
                 // (4b) Embed gdriveplayer -> dekripsi XOR -> MP4.
+                // MP4 Divalidasi dulu (Range GET): yang 404 dibuang supaya
+                // tidak men-short-circuit rantai berikut dengan 200-mati.
                 for (const src of iframes) {
                     if (left() <= 1000) return null;
                     if (!/gdriveplayer\.(to|me|io)\/embed2\.php/i.test(src)) continue;
@@ -741,6 +774,8 @@ async function zonafilmStream(title, opts) {
                         const fullTo = full.replace(/^https:\/\/gdriveplayer\.(me|io)\//i, "https://gdriveplayer.to/");
                         const emb = await get(fullTo, hit.url, 8000);
                         const s = _gdpStream(_decryptGdp(emb), hit.url, fullTo);
+                        if (!s) continue;
+                        if (s.kind === "mp4" && !(await _verifyMp4Alive(s.file, hit.url))) continue;
                         if (s) return s;
                     } catch (e) { /* embed mati — coba embed berikut */ }
                 }
@@ -786,5 +821,5 @@ function _extractM3u8(text) {
 module.exports = {
     wpBases, wpLatest, wpSearch, wpByCategory, wpByYear, mergeWpMovies, wpPostersBySlugs,
     wpTitleBySlug, cleanTitle, dropIdlixOnly, nonIdlixTitleKeys, wpSlugByTitle, zonafilmStream,
-    _titleMatch,
+    _titleMatch, _verifyMp4Alive,
 };
