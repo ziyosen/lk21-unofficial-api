@@ -700,6 +700,12 @@ async function playMovie(slug, isRetry){
   const box=document.getElementById('playerbox'), st=document.getElementById('vstatus'), v=document.getElementById('vid');
   const bp=document.getElementById('bigplay'), pp=document.getElementById('playerPoster');
   if(!box||!v) return;
+  /* Resume "MUAT ULANG PLAYER": klik ulang judul/episode yang sama lanjut dari
+     posisi terakhir (dicatat SEBELUM stopVideo() menghapus sumber). Judul/
+     episode lain mulai dari 0. */
+  const _sameSlug=window.__playingSlug&&slug===window.__playingSlug;
+  const _ct=(v&&isFinite(v.currentTime))?v.currentTime:0;
+  window.__seekTo=(_sameSlug&&!v.ended&&_ct>1)?_ct:0;
   stopVideo();
   v.style.display='block';
   if(bp) bp.style.display='none';
@@ -711,22 +717,59 @@ async function playMovie(slug, isRetry){
     st.textContent='▶ '+(j.title||'');
     if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
     const srcDirect=j.direct||null, srcProxy=j.hls;
+    window.__playingSlug=slug;
     const HLS_CFG={maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000,startFragPrefetch:true,levelLoadingMaxRetry:4,levelLoadingTimeOut:20000,maxBufferHole:0.5};
     const startSrc=(u)=>{
       if(/\.mp4(\?|$)/i.test(u)){v.src=u;v.play().catch(()=>{});return}
-      if(v.canPlayType('application/vnd.apple.mpegurl')){ v.src=u; if(window.__seekTo>0){ const _t=window.__seekTo; window.__seekTo=0; v.addEventListener('loadedmetadata',function _h(){ try{ v.currentTime=_t; }catch(e){} v.removeEventListener('loadedmetadata',_h); }); } v.play().catch(()=>{}); }
+      if(v.canPlayType('application/vnd.apple.mpegurl')){
+        /* Native HLS (Safari): manifest/segmen proxy gagal → pindah ke direct
+           sekali, posisi dipertahankan. */
+        if(v._czNativeErr){ try{v.removeEventListener('error',v._czNativeErr)}catch(e){} }
+        v._czNativeErr=()=>{
+          if(u===srcProxy&&srcDirect){ window.__seekTo=v.currentTime||0; if(st) st.textContent='Jalur proxy bermasalah — pindah ke jalur langsung...'; startSrc(srcDirect); }
+          else if(st){ st.textContent='Sumber bermasalah — klik Putar lagi atau coba judul lain.'; }
+        };
+        v.addEventListener('error',v._czNativeErr);
+        v.src=u; if(window.__seekTo>0){ const _t=window.__seekTo; window.__seekTo=0; v.addEventListener('loadedmetadata',function _h(){ try{ v.currentTime=_t; }catch(e){} v.removeEventListener('loadedmetadata',_h); }); } v.play().catch(()=>{}); }
       else if(window.Hls&&Hls.isSupported()){
         if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
         hlsInst=new Hls(HLS_CFG);
+        /* Fallback proxy → direct (insiden Cat Demon 3 Des: domain/proxy down,
+           segmen /hls gagal berulang sampai player menyerah di 0:00). Hitung
+           error segmen/stall BERURUTAN pada sumber ini; reset tiap frag berhasil. */
+        let fragErr=0, stallErr=0;
+        const toDirect=(msg)=>{
+          if(u!==srcProxy||!srcDirect) return false;
+          window.__seekTo=v.currentTime||0;
+          if(st) st.textContent=msg||'Jalur proxy bermasalah — pindah ke jalur langsung...';
+          startSrc(srcDirect); return true;
+        };
         hlsInst.loadSource(u);hlsInst.attachMedia(v);
-        hlsInst.on(Hls.Events.MANIFEST_PARSED,()=>{ if(window.__seekTo>0){ try{ v.currentTime=window.__seekTo; }catch(e){} window.__seekTo=0; } v.play().catch(()=>{}); });
+        hlsInst.on(Hls.Events.MANIFEST_PARSED,()=>{ fragErr=0; stallErr=0; if(window.__seekTo>0){ try{ v.currentTime=window.__seekTo; }catch(e){} window.__seekTo=0; } v.play().catch(()=>{}); });
+        hlsInst.on(Hls.Events.FRAG_LOADED,()=>{ fragErr=0; stallErr=0; });
         hlsInst.on(Hls.Events.ERROR,(_,d)=>{
+          const isFrag=d.details==='fragLoadError'||d.details==='fragLoadTimeOut'||d.details==='fragParsingError';
+          const isLevel=d.details==='levelLoadError'||d.details==='levelLoadTimeOut';
+          if(isFrag||isLevel) fragErr++;
+          /* Gagal segmen berulang via proxy — termasuk error non-fatal saat retry
+             internal hls.js — langsung ke direct, jangan tunggu sampai fatal. */
+          if((isFrag||isLevel)&&u===srcProxy&&srcDirect&&fragErr>=3){ toDirect('Segmen video lewat proxy gagal berulang — pindah ke jalur langsung...'); return; }
           if(!d.fatal)return;
-          if(d.details==='bufferStalledError'){try{hlsInst.recoverMediaError();st.textContent='Memuat ulang gambar...';return;}catch(e){}}
+          if(d.details==='bufferStalledError'){
+            stallErr++;
+            if(u===srcProxy&&srcDirect&&stallErr>=2){ toDirect('Gambar macet berulang — pindah ke jalur langsung...'); return; }
+            try{hlsInst.recoverMediaError();st.textContent='Memuat ulang gambar...';return;}catch(e){}
+          }
           const deadSrc=d.details==='manifestLoadError'||d.details==='manifestLoadTimeOut'||d.details==='manifestParsingError';
-          if(deadSrc){try{hlsInst.destroy()}catch(e){}hlsInst=null;st.textContent='Video tidak tersedia — sumbernya sudah tidak bisa diputar. Coba judul lain ya.';return;}
+          if(deadSrc){
+            /* Manifest proxy gagal (proxy/domain down) BUKAN akhir — coba direct dulu. */
+            if(toDirect('Sumber lewat proxy tidak bisa dimuat — pindah ke jalur langsung...')) return;
+            try{hlsInst.destroy()}catch(e){}hlsInst=null;st.textContent='Video tidak tersedia — sumbernya sudah tidak bisa diputar. Coba judul lain ya.';return;
+          }
+          /* Error fatal segmen/level via proxy → direct dulu sebelum ambil /play baru. */
+          if((isFrag||isLevel)&&toDirect('Segmen video bermasalah — pindah ke jalur langsung...')) return;
           if(window.__playRetry<2&&u===srcProxy){window.__playRetry++;st.textContent='Koneksi kurang stabil — ambil sumber baru...';setTimeout(()=>playMovie(slug,true),800);return;}
-          if(u===srcProxy&&srcDirect){ window.__seekTo=v.currentTime||0; st.textContent='Coba jalur langsung...';startSrc(srcDirect);return;}
+          if(toDirect('Coba jalur langsung...')) return;
           st.textContent='Sumber bermasalah — klik Putar lagi atau coba judul lain.';
         });
       }else st.textContent='Browser ini tidak mendukung pemutar HLS';
