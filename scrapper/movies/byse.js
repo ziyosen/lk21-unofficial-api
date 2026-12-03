@@ -311,6 +311,111 @@ async function byseDecrypt(playback) {
 }
 
 // ---------------------------------------------------------------------------
+// P1 (04 Des 2026) — budget PoW per kode + dedup solve antar resolve.
+// Bukti sapuan P0 (874 judul): 114 SLOW, median 22,0 dtk / mean 23,3 dtk /
+// maks 44,4 dtk; 109/114 via byse (62) + zonafilm-byse (47). Akar: PoW
+// diff 24 butuh ~34 dtk ekspektasi (4 worker) vs budget inline 20 dtk
+// (peluang menang ~44% per panggilan) — dan tiap panggilan byseResolve
+// selama ini solve SENDIRI-SENDIRI: dua /play bersamaan untuk kode yang
+// sama = 2x solve paralel (8 worker di VM 1,5 CPU); tiap klik ulang judul
+// yang sama = 20 dtk lagi. Tiga mekanisme baru, semuanya fail-safe
+// (kalau ragu -> perilaku lama):
+//  (1) dedup solve in-flight per kode: satu solve berjalan per kode,
+//      pemanggil lain menunggu hasil yang sama (bukan solve ulang);
+//  (2) budget PoW per kode (inline saja, warmer TIDAK ikut): akumulasi
+//      waktu solve per kode dibatasi per jendela geser — satu kode tidak
+//      boleh menghabiskan seluruh budget resolve berulang kali;
+//  (3) budget sadar-deadline: byseResolve menerima opts.deadlineAt
+//      (epoch ms, dari race /play 30 dtk); solve hanya memakai sisa waktu
+//      dikurangi cadangan playback — panggilan yang datang terlambat di
+//      rantai resolve gagal cepat, bukan membakar 20 dtk yang hasilnya
+//      pasti dibuang race.
+// Warmer (refreshByseToken) TIDAK memakai ketiganya: budget warmer tetap
+// 120 dtk + retry 1x seperti sebelumnya. Semua batas bisa diubah via env
+// tanpa redeploy; 0 pada BYSE_POW_CODE_BUDGET_MS mematikan ledger (2).
+// ---------------------------------------------------------------------------
+function _powEnvInt(name, def, min) {
+    const v = parseInt(process.env[name] || "", 10);
+    if (!Number.isFinite(v) || v < min) return def;
+    return v;
+}
+const BYSE_POW_BUDGET_INLINE_MS = _powEnvInt("BYSE_POW_BUDGET_INLINE_MS", 20000, 1000);
+const BYSE_POW_RESERVE_MS = _powEnvInt("BYSE_POW_RESERVE_MS", 5000, 0);
+const BYSE_POW_CODE_BUDGET_MS = _powEnvInt("BYSE_POW_CODE_BUDGET_MS", 40000, 0);
+const BYSE_POW_CODE_WINDOW_MS = _powEnvInt("BYSE_POW_CODE_WINDOW_MS", 120000, 1000);
+const BYSE_POW_MIN_SOLVE_MS = 3000; // Solve <3 dtk peluang menang ~8% — gagal cepat saja.
+
+// Akumulasi waktu solve INLINE per kode dalam satu jendela geser.
+// code -> { windowStart, spentMs }. Warmer tidak mencatat di sini.
+const _powSpend = new Map();
+function _powCodeRemaining(code) {
+    if (!BYSE_POW_CODE_BUDGET_MS) return Infinity;
+    const now = Date.now();
+    const e = _powSpend.get(code);
+    if (!e || now - e.windowStart >= BYSE_POW_CODE_WINDOW_MS) return BYSE_POW_CODE_BUDGET_MS;
+    return Math.max(0, BYSE_POW_CODE_BUDGET_MS - e.spentMs);
+}
+function _powCodeRecord(code, spentMs) {
+    if (!BYSE_POW_CODE_BUDGET_MS) return;
+    const now = Date.now();
+    let e = _powSpend.get(code);
+    if (!e || now - e.windowStart >= BYSE_POW_CODE_WINDOW_MS) e = { windowStart: now, spentMs: 0 };
+    e.spentMs += spentMs;
+    _powSpend.set(code, e);
+    // Bersihkan entri jendela lama supaya Map tidak tumbuh tanpa batas.
+    if (_powSpend.size > 500) {
+        for (const [k, v] of _powSpend) if (now - v.windowStart >= BYSE_POW_CODE_WINDOW_MS) _powSpend.delete(k);
+    }
+}
+
+// Solve token yang sedang berjalan per kode: code -> Promise<token>.
+// Pemanggil ke-2+ menunggu janji yang sama (dengan batas tunggu sendiri);
+// solve leader dicatat SATU kali di ledger, bukan per pemanggil.
+const _powInflight = new Map();
+
+// Satu rantai captcha -> PoW -> verify per kode, dengan dedup in-flight.
+// Dipakai HANYA oleh byseResolve (inline). refreshByseToken (warmer)
+// tetap memakai rantai sendiri + retry 1x seperti sebelumnya.
+async function _byseSolveToken(code, origin, parentUrl, budgetMs) {
+    const existing = _powInflight.get(code);
+    if (existing) {
+        // Batas tunggu waiter: budget sendiri + cadangan captcha/verify
+        // (8 dtk). Habis -> gagal cepat; hasil solve leader (kalau sukses)
+        // masuk play-cache via request leader, jadi retry klien berikut
+        // tinggal cache-hit.
+        let timer = null;
+        try {
+            return await Promise.race([
+                existing,
+                new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("byse: PoW kode sedang di-solve request lain")), budgetMs + 8000); }),
+            ]);
+        } finally { if (timer) clearTimeout(timer); }
+    }
+    const p = (async () => {
+        const cap = await _byseCaptcha(code, origin, parentUrl);
+        const difficulty = parseInt(cap.pow_difficulty, 10) || 16;
+        const t0 = Date.now();
+        let solution;
+        try {
+            solution = await solvePowParallel(cap.pow_nonce, difficulty, budgetMs);
+        } finally {
+            _powCodeRecord(code, Date.now() - t0);
+        }
+        if (solution === null) throw new Error("byse: PoW gagal / timeout");
+        const ver = await _byseVerifyCaptcha(code, cap.pow_token, solution, origin, parentUrl);
+        const expIn = parseInt(ver.expires_in, 10) || 1800;
+        setCachedToken(code, ver.token, expIn);
+        return ver.token;
+    })();
+    _powInflight.set(code, p);
+    // Jangan biarkan rejection leader menjadi unhandledRejection kalau
+    // semua waiter sudah lepas lewat timeout-nya masing-masing.
+    p.catch(() => {});
+    try { return await p; }
+    finally { if (_powInflight.get(code) === p) _powInflight.delete(code); }
+}
+
+// ---------------------------------------------------------------------------
 // Entry utama: embed URL -> HLS master.m3u8.
 // embedUrl: https://<host>/e/<code>/ (dari iframe detail layarkaca21.city).
 // parentUrl: URL detail film (https://layarkaca21.city/<slug>/), untuk header.
@@ -323,22 +428,34 @@ async function byseResolve(embedUrl, parentUrl, opts) {
     const info = byseEmbedInfo(embedUrl);
     if (!info) throw new Error("byse: embed URL tidak dikenali");
     const origin = info.origin, code = info.code;
-    // Budget PoW 20 dtk (dulu 10 dtk): difficulty 24 butuh ~34 dtk ekspektasi
-    // dengan 4 worker; 20 dtk memberi peluang ~44% inline, sisanya
-    // ditolong cache token (pre-warm). Jangan naikkan melewati deadline /play.
-    const powBudgetMs = (opts && opts.powBudgetMs) || 20000;
+    // Budget PoW inline 20 dtk (dulu 10 dtk): difficulty 24 butuh ~34 dtk
+    // ekspektasi dengan 4 worker; 20 dtk memberi peluang ~44% inline,
+    // sisanya ditolong cache token (pre-warm). Jangan naikkan melewati
+    // deadline /play. P1: budget ini masih dipotong lagi oleh (a) sisa
+    // deadline race dan (b) sisa budget per kode — lihat di bawah.
+    const powBudgetMs = (opts && opts.powBudgetMs) || BYSE_POW_BUDGET_INLINE_MS;
 
     let token = getCachedToken(code);
 
     if (!token) {
-        const cap = await _byseCaptcha(code, origin, parentUrl);
-        const difficulty = parseInt(cap.pow_difficulty, 10) || 16;
-        const solution = await solvePowParallel(cap.pow_nonce, difficulty, powBudgetMs);
-        if (solution === null) throw new Error("byse: PoW gagal / timeout");
-        const ver = await _byseVerifyCaptcha(code, cap.pow_token, solution, origin, parentUrl);
-        token = ver.token;
-        const expIn = parseInt(ver.expires_in, 10) || 1800;
-        setCachedToken(code, token, expIn);
+        // P1 (3) Sisa deadline: jangan solve kalau waktu sudah habis —
+        // hasilnya pasti dibuang race /play. Cadangan 5 dtk untuk
+        // playback + dekripsi + respons. Tanpa deadlineAt (jalur /stream,
+        // wpsource) perilaku lama: budget penuh powBudgetMs.
+        let budget = powBudgetMs;
+        const deadlineAt = opts && opts.deadlineAt;
+        if (Number.isFinite(deadlineAt)) {
+            const remain = deadlineAt - Date.now() - BYSE_POW_RESERVE_MS;
+            if (remain < BYSE_POW_MIN_SOLVE_MS) throw new Error("byse: deadline habis");
+            budget = Math.min(budget, remain);
+        }
+        // P1 (2) Budget per kode: satu kode max 40 dtk solve per 120 dtk
+        // (inline saja). Habis -> gagal cepat tanpa captcha/PoW.
+        const codeRemain = _powCodeRemaining(code);
+        if (codeRemain < BYSE_POW_MIN_SOLVE_MS) throw new Error("byse: budget PoW kode habis");
+        budget = Math.min(budget, codeRemain);
+        // P1 (1) Dedup: solve yang sama kodenya dipakai bersama.
+        token = await _byseSolveToken(code, origin, parentUrl, budget);
     }
 
     const playback = await _bysePlayback(code, token, origin, parentUrl);
@@ -546,4 +663,4 @@ function startByseWarmer() {
     return true;
 }
 
-module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow, solvePowParallel, getCachedToken, setCachedToken, refreshByseToken, startByseWarmer, discoverByseEmbed, _extractByseEmbed };
+module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow, solvePowParallel, getCachedToken, setCachedToken, refreshByseToken, startByseWarmer, discoverByseEmbed, _extractByseEmbed, _byseSolveToken, _powCodeRemaining, _powCodeRecord };

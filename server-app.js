@@ -314,9 +314,15 @@ function playEnvInt(name, def, min) {
 // cheerio. 3 konkurensi ~ 3x40-78 curl worst-case (bukan 15x), load ~2-3.
 // 2 terlalu pelan; 4 mendekati beban insiden. Bisa diubah via env tanpa redeploy.
 const PLAY_SEMAPHORE_MAX = playEnvInt("PLAY_SEMAPHORE_MAX", 3, 1);
-// 20 dtk: ~satu siklus resolve dingin rata-rata. Yang jauh di belakang antrean
-// lebih baik cepat 503 + retry daripada menggantung 30+30 dtk.
-const PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS = playEnvInt("PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS", 20000, 1000);
+// 10 dtk (P1, 04 Des 2026; dulu 20 dtk): ~2-3x pergantian slot pada 3 slot
+// (median resolve dingin 12,3 dtk, sapuan P0 874 judul). 20 dtk + race 30 dtk
+// = 50 dtk tunggu terburuk di sisi klien — konsisten dengan ekor SLOW P0
+// (maks 44,4 dtk, 21 judul >30 dtk). Yang jauh di belakang antrean lebih
+// baik cepat 503 + retry (Retry-After 5) daripada menggantung 50 dtk.
+// Bisa diubah via env tanpa redeploy; maks slot (3) + antrean maks (30)
+// TIDAK berubah. Sapuan P0 mencatat 13x shed 503 pada timeout 20 dtk di
+// bawah 4 runner paralel (beban buatan, bukan beban pengguna nyata).
+const PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS = playEnvInt("PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS", 10000, 1000);
 // 30 antrean: pengaman burst supaya memori/antrean tidak tumbuh tanpa batas.
 const PLAY_SEMAPHORE_QUEUE_MAX = playEnvInt("PLAY_SEMAPHORE_QUEUE_MAX", 30, 1);
 class PlaySemaphore {
@@ -466,7 +472,7 @@ async function seriesFallbackPlay(slug) {
    - link byse (/d/ atau /e/) -> byseResolve
    - halaman target berisi iframe videonode iframe3 -> resolve via api.php
    Kembalikan { code, body } sukses, atau null kalau semua gagal. */
-async function followExternalPlayer(slug) {
+async function followExternalPlayer(slug, opts) {
     const bases = [...movieBases(), process.env.LK21_BASE_SERIES].filter(Boolean);
     for (const base of bases) {
         try {
@@ -491,7 +497,7 @@ async function followExternalPlayer(slug) {
                         ? href.replace(/^https?:\/\/byselapuix\.com\/d\//i, "https://byselapuix.com/e/")
                         : (/(bysesayeveum\.com|n1mwq\.org)\/e\//i.test(href) ? href : null);
                     if (byseUrl) {
-                        const byse = await byseResolve(byseUrl, base + slug);
+                        const byse = await byseResolve(byseUrl, base + slug, { deadlineAt: opts && opts.deadlineAt });
                         if (byse && byse.hls) {
                             warmPlayCache(byse.hls);
                             return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(byse.hls), direct: byse.hls, provider: "byse-ext" } };
@@ -543,7 +549,7 @@ async function followExternalPlayer(slug) {
     return null;
 }
 
-async function resolveMoviePlayInner(slug) {
+async function resolveMoviePlayInner(slug, opts) {
     try {
         /* Deteksi redirect-stub DINI (2 Des 2026): tv12/<slug> untuk banyak
            judul series/film kini hanya halaman "Anda akan dialihkan ke Lk21
@@ -775,7 +781,7 @@ async function resolveMoviePlayInner(slug) {
                 // resolver PoW + AES-GCM -> HLS 1080p. Gagal -> 404 jelas.
                 if (bysesayeveumEmbed) {
                     try {
-                        const byse = await byseResolve(bysesayeveumEmbed, bysesayeveumParent);
+                        const byse = await byseResolve(bysesayeveumEmbed, bysesayeveumParent, { deadlineAt: opts && opts.deadlineAt });
                         if (byse && byse.hls) {
                             warmPlayCache(byse.hls); // head start: panaskan segmen
                             return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(byse.hls), direct: byse.hls, provider: "byse" } };
@@ -795,7 +801,7 @@ async function resolveMoviePlayInner(slug) {
                 // (play-ads.php / embed provider). Ikuti href tsb, cari iframe
                 // videonode/byse di halaman target, resolve seperti jalur lain.
                 try {
-                    const ext = await followExternalPlayer(slug);
+                    const ext = await followExternalPlayer(slug, opts);
                     if (ext) return ext;
                 } catch (e) { /* jatuh ke 404 */ }
                 return { code: 404, body: { status: false, message: "Player tidak ditemukan" } };
@@ -844,10 +850,10 @@ function withTimeout(promise, ms) {
     });
     return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
 }
-async function resolveMoviePlay(slug) {
+async function resolveMoviePlay(slug, opts) {
     const canon = canonicalSlug(slug);
     if (canon && canon !== slug) {
-        const r = await withTimeout(resolveMoviePlayInner(canon), 15000);
+        const r = await withTimeout(resolveMoviePlayInner(canon, opts), 15000);
         if (r && r.code === 200) return r;
         try {
             const title = cleanTitle("", canon);
@@ -855,12 +861,12 @@ async function resolveMoviePlay(slug) {
             const cands = await wpSlugByTitle(title, { timeoutMs: 5000, year: ym ? ym[1] : "" });
             for (const cand of (cands || []).slice(0, 2)) {
                 if (!cand || cand === canon || cand === slug) continue;
-                const r2 = await withTimeout(resolveMoviePlayInner(cand), 12000);
+                const r2 = await withTimeout(resolveMoviePlayInner(cand, opts), 12000);
                 if (r2 && r2.code === 200) return r2;
             }
         } catch (e) { /* lanjut ke fallback slug asli */ }
     }
-    return resolveMoviePlayInner(slug);
+    return resolveMoviePlayInner(slug, opts);
 }
 
 app.get("/movies/:slug/play", async (req, res) => {
@@ -883,10 +889,14 @@ app.get("/movies/:slug/play", async (req, res) => {
     // t0 diukur sejak sebelum antre -> timedOut mencakup waktu antre (konservatif,
     // hasil antrean lama tidak diracuni ke cache). 503 shed tidak cache/blacklist.
     const t0 = Date.now();
+    // P1: deadline absolut race /play — diteruskan ke byseResolve supaya
+    // PoW inline hanya memakai sisa waktu (dikurangi cadangan). t0 diukur
+    // SEBELUM antre semaphore, jadi waktu antre ikut memakan budget.
+    const deadlineAt = t0 + PLAY_DEADLINE_MS;
     let out;
     try {
         out = await playSemaphore.run(() => Promise.race([
-            resolveMoviePlay(slug),
+            resolveMoviePlay(slug, { deadlineAt }),
             new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), PLAY_DEADLINE_MS))
         ]));
     } catch (e) {
