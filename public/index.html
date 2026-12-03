@@ -352,7 +352,7 @@ const ICO = {
 
 /* ================= CARD ================= */
 function card(m,rank){
-  return `<div class="mcard" role="button" tabindex="0" aria-label="Buka detail ${esc(m.title)}" onclick="openDetail('${esc(m.slug)}','${encodeURIComponent(m.title||'')}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openDetail('${esc(m.slug)}','${encodeURIComponent(m.title||'')}')}">
+  return `<div class="mcard" role="button" tabindex="0" aria-label="Buka detail ${esc(m.title)}" onclick="openDetail('${esc(m.slug)}','${encodeURIComponent(m.title||'')}')" onmouseenter="warmPlay('${esc(m.slug)}')" onfocus="warmPlay('${esc(m.slug)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openDetail('${esc(m.slug)}','${encodeURIComponent(m.title||'')}')}">
     <div class="pw">
       ${rank?`<span class="bdg n">${rank}</span>`:''}
       <img loading="lazy" decoding="async" alt="${esc(m.title)}" src="${img(m)}" onerror="this.onerror=null;this.src='${PLACE}'">
@@ -576,6 +576,7 @@ function cleanSlugTitle(slug){
   return s.replace(/\b[a-z]/g,function(c){return c.toUpperCase();});
 }
 async function openDetail(slug, listTitleEnc){
+  warmPlay(slug);
   const mo=document.getElementById('modal'), sh=document.getElementById('sheet');
   mo.classList.add('on');document.body.classList.add('noscroll');
   sh.innerHTML='<div class="spin"></div>';
@@ -603,6 +604,7 @@ async function openDetail(slug, listTitleEnc){
       }
     }catch(e){}
     const playSlug = isSeries&&eps.length ? eps[0].href.split('/').join('') : slug;
+    if(playSlug!==slug) warmPlay(playSlug);
     let _lt=''; try{ _lt=listTitleEnc?decodeURIComponent(listTitleEnc):''; }catch(e){ _lt=''; }
     if(_lt) _lt=_lt.replace(/^Permalink\s+(to|ke):\s*/i,'').trim();
     let _raw=(m.title && m.title!==slug) ? m.title : (_lt && _lt!==slug ? _lt : cleanSlugTitle(slug));
@@ -681,7 +683,20 @@ async function openDetail(slug, listTitleEnc){
     sh.innerHTML=`<button class="mclose" onclick="closeDetail()" aria-label="Tutup detail">${ICO.close}</button><div class="empty">Gagal memuat detail: ${esc(e.message)}</div>`;
   }
 }
-async function playMovie(slug){
+/* Prefetch /play (3 Des 2026): saat kursor menyentuh kartu / detail dibuka,
+   panaskan cache /play di server supaya klik Putar tinggal ambil cache
+   (~0,5 dtk) bukan resolve dingin (median 4,8 dtk, p95 25,7 dtk). Judul di
+   luar 200 teratas latest (94% katalog) selama ini selalu dingin saat
+   pertama diklik. Fire-and-forget, sekali per slug per sesi, timeout 10 dtk. */
+const __warmed=new Set();
+function warmPlay(slug){
+  if(!slug||__warmed.has(slug))return; __warmed.add(slug);
+  try{ const c=new AbortController(); setTimeout(()=>{try{c.abort()}catch(e){}},10000);
+    fetch(API+'/movies/'+encodeURIComponent(slug)+'/play',{signal:c.signal}).catch(()=>{});
+  }catch(e){}
+}
+async function playMovie(slug, isRetry){
+  window.__playRetry=isRetry?window.__playRetry||0:0;
   const box=document.getElementById('playerbox'), st=document.getElementById('vstatus'), v=document.getElementById('vid');
   const bp=document.getElementById('bigplay'), pp=document.getElementById('playerPoster');
   if(!box||!v) return;
@@ -696,22 +711,23 @@ async function playMovie(slug){
     st.textContent='▶ '+(j.title||'');
     if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
     const srcDirect=j.direct||null, srcProxy=j.hls;
-    const HLS_CFG={maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000};
-    window.__playRetry=window.__playRetry||0;
+    const HLS_CFG={maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000,startFragPrefetch:true,levelLoadingMaxRetry:4,levelLoadingTimeOut:20000,maxBufferHole:0.5};
     const startSrc=(u)=>{
       if(/\.mp4(\?|$)/i.test(u)){v.src=u;v.play().catch(()=>{});return}
-      if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=u;v.play().catch(()=>{})}
+      if(v.canPlayType('application/vnd.apple.mpegurl')){ v.src=u; if(window.__seekTo>0){ const _t=window.__seekTo; window.__seekTo=0; v.addEventListener('loadedmetadata',function _h(){ try{ v.currentTime=_t; }catch(e){} v.removeEventListener('loadedmetadata',_h); }); } v.play().catch(()=>{}); }
       else if(window.Hls&&Hls.isSupported()){
         if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
         hlsInst=new Hls(HLS_CFG);
         hlsInst.loadSource(u);hlsInst.attachMedia(v);
-        hlsInst.on(Hls.Events.MANIFEST_PARSED,()=>v.play().catch(()=>{}));
+        hlsInst.on(Hls.Events.MANIFEST_PARSED,()=>{ if(window.__seekTo>0){ try{ v.currentTime=window.__seekTo; }catch(e){} window.__seekTo=0; } v.play().catch(()=>{}); });
         hlsInst.on(Hls.Events.ERROR,(_,d)=>{
           if(!d.fatal)return;
+          if(d.details==='bufferStalledError'){try{hlsInst.recoverMediaError();st.textContent='Memuat ulang gambar...';return;}catch(e){}}
           const deadSrc=d.details==='manifestLoadError'||d.details==='manifestLoadTimeOut'||d.details==='manifestParsingError';
           if(deadSrc){try{hlsInst.destroy()}catch(e){}hlsInst=null;st.textContent='Video tidak tersedia — sumbernya sudah tidak bisa diputar. Coba judul lain ya.';return;}
-          if(window.__playRetry<2&&u===srcProxy){window.__playRetry++;st.textContent='Koneksi kurang stabil — ambil sumber baru...';setTimeout(()=>playMovie(slug),800);}
-          else st.textContent='Sumber bermasalah — klik Putar lagi atau coba judul lain.';
+          if(window.__playRetry<2&&u===srcProxy){window.__playRetry++;st.textContent='Koneksi kurang stabil — ambil sumber baru...';setTimeout(()=>playMovie(slug,true),800);return;}
+          if(u===srcProxy&&srcDirect){ window.__seekTo=v.currentTime||0; st.textContent='Coba jalur langsung...';startSrc(srcDirect);return;}
+          st.textContent='Sumber bermasalah — klik Putar lagi atau coba judul lain.';
         });
       }else st.textContent='Browser ini tidak mendukung pemutar HLS';
     };

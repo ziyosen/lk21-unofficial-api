@@ -62,6 +62,26 @@ const SHARER_BAD_FILES = new Set([
     "https://seneng.store/v/driveid-199706-webrip-1080-terbit21-com-solo-leveling-reawakening-2024.m3u8",
 ]);
 
+// File gdframe salah isi yang terkonfirmasi (3 Des 2026): Solo Leveling:
+// ReAwakening via gdframe = film lain 90,2 mnt (1.572 segmen), padahal film
+// aslinya 115,8 mnt. Dilewati supaya /play dan /stream tidak menyajikan
+// film yang salah kalau rantai vidara gagal dan jatuh ke gdframe. Tambah
+// entri baru di sini kalau ada file gdframe salah isi lain yang terkonfirmasi.
+// Kunci stabil file ini = param `s` hlsplaylist.php (sama di semua resolve);
+// idhls bervariasi formatnya (kadang + ".m3u8"), jadi dicocokkan juga dalam
+// bentuk ter-decode (lihat isGdframeBadFile).
+const GDFRAME_BAD_FILES = new Set([
+    "bU1jUkZmNEdYNkZSQjJRVVJUSnlHaGprbEh2VC8ySUhKSGx0NWRacUlUUT0",
+    "c1ZIenFQOGppQlV4VlFJVFhBSEpxZU1UY043Y0x6TndCM1pOMngrbUQ0Mml2cE93dmZKYTlnWSthclNEbzNDTw==",
+]);
+function isGdframeBadFile(hlsFinal) {
+    if (!hlsFinal) return false;
+    let decoded = hlsFinal;
+    try { decoded = decodeURIComponent(hlsFinal); } catch (e) {}
+    for (const id of GDFRAME_BAD_FILES) if (hlsFinal.includes(id) || decoded.includes(id)) return true;
+    return false;
+}
+
 // Jalur baru (tema lk21official.website): sharer.link 540.php -> m3u8 langsung.
 // POST movie=<slug> dgn Referer; balas JSON {success, player, data:[{file,label,type}]}.
 async function sharerHls(slug) {
@@ -563,17 +583,19 @@ async function resolveMoviePlayInner(slug) {
                 return { code: 200, body: { status: true, title: mv.title || slug, poster: mv.poster || null, hls: hlsUrl(mv.file), direct: mv.file } };
             }
         } catch (e) { /* lanjut ke jalur berikut */ }
-        // Resolver zonafilm (02 Des 2026, best-effort): vidhide dulu lalu
-        // gdriveplayer, SETELAH rantai lk21asia supaya film yang sudah
-        // jalan tidak melambat. Playlist vidhide / MP4 gdriveplayer TIDAK
-        // bisa di-fetch dari IP server -> JANGAN warmPlayCache di sini;
-        // cukup allowDynamicHost supaya /hls?u=... tidak 403 saat player
-        // (HP) memintanya.
+        // Resolver zonafilm (02 Des 2026, best-effort): vidhide dulu, lalu
+        // byse (03 Des - banyak post hanya punya byse), lalu gdriveplayer,
+        // SETELAH rantai lk21asia supaya film yang sudah jalan tidak
+        // melambat. Playlist vidhide / MP4 gdriveplayer TIDAK bisa di-fetch
+        // dari IP server -> JANGAN warmPlayCache di sini; cukup
+        // allowDynamicHost supaya /hls?u=... tidak 403 saat player (HP)
+        // memintanya.
         try {
-            const zf = await zonafilmStream(cleanTitle("", slug), { timeoutMs: 10000, slug: slug });
+            const zf = await zonafilmStream(cleanTitle("", slug), { timeoutMs: 20000, slug: slug });
             if (zf && zf.file) {
+                if (isGdframeBadFile(zf.file)) throw new Error("zonafilm file salah isi (denylist)");
                 allowDynamicHost(zf.file);
-                return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(zf.file), direct: zf.file, kind: zf.kind || streamKind(zf.file), provider: "zonafilm-" + (zf.kind === "mp4" ? "gdriveplayer" : "vidhide") } };
+                return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(zf.file), direct: zf.file, kind: zf.kind || streamKind(zf.file), provider: "zonafilm-" + (zf.provider || (zf.kind === "mp4" ? "gdriveplayer" : "vidhide")) } };
             }
         } catch (e) { /* lanjut ke jalur berikut */ }
         // Coba film dulu (tv12), lalu series (tv9) — katalog mencampur keduanya.
@@ -673,6 +695,7 @@ async function resolveMoviePlayInner(slug) {
         if (!iframe) {
             try {
                 const g = await gdframeResolve(slug);
+                if (isGdframeBadFile(g.hlsFinal)) throw new Error("gdframe file salah isi (denylist)");
                 warmPlayCache(g.hlsFinal); // daftarkan host segmen gdriveplayer (fix stall gdframe)
                 return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(g.hlsFinal), provider: "gdframe", hls_final: g.hlsFinal } };
             } catch (e) {
@@ -784,14 +807,19 @@ app.get("/movies/:slug/play", async (req, res) => {
             return res.status(404).json({ status: false, message: "Player tidak ditemukan (blacklisted, coba ?fresh=1)" });
         }
     }
+    const t0 = Date.now();
     const out = await Promise.race([
         resolveMoviePlay(slug),
         new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), PLAY_DEADLINE_MS))
     ]);
-    // Slug gagal total (404 setelah semua jalur) masuk blacklist 6 jam;
+    // 404 karena race 30 dtk kehabisan waktu (bukan "tidak ada player")
+    // JANGAN di-blacklist/cache - filmnya mungkin bisa di-resolve ulang
+    // (mis. PoW byse butuh coba lagi). Kalau tidak, 1x timeout meracuni
+    // judul 6 jam + cache 2 jam (pola "tadi sore bisa, sekarang tidak").
     // 500/502 transient tidak di-blacklist (bisa pulih sendiri).
-    if (out.code === 404) playNegSet(slug);
-    playCacheSet(slug, out);
+    const timedOut = Date.now() - t0 >= PLAY_DEADLINE_MS - 100;
+    if (out.code === 404 && !timedOut) playNegSet(slug);
+    if (!timedOut) playCacheSet(slug, out);
     return res.status(out.code).json(out.body);
 });
 
@@ -844,16 +872,16 @@ const segIndex = new Map(); // segUrl -> {list, idx}
 // Key = URL lengkap (termasuk token) — token berbeda = entri berbeda.
 const M3U8_CACHE_TTL_MS = 5 * 60 * 1000;
 const M3U8_CACHE_MAX = 1000;
-const m3u8Cache = new Map(); // url -> { txt, segList, ts }
+const m3u8Cache = new Map(); // url -> { txt, segList, directSegs, ts }
 function m3u8CacheGet(url) {
     const e = m3u8Cache.get(url);
     if (!e) return null;
     if (Date.now() - e.ts > M3U8_CACHE_TTL_MS) { m3u8Cache.delete(url); return null; }
     return e;
 }
-function m3u8CacheSet(url, txt, segList) {
+function m3u8CacheSet(url, txt, segList, directSegs) {
     if (m3u8Cache.size >= M3U8_CACHE_MAX) { const k = m3u8Cache.keys().next().value; m3u8Cache.delete(k); }
-    m3u8Cache.set(url, { txt: txt, segList: segList, ts: Date.now() });
+    m3u8Cache.set(url, { txt: txt, segList: segList, directSegs: !!directSegs, ts: Date.now() });
 }
 function segCachePrune() {
     while ((segCache.size > SEG_CACHE_MAX_ENTRIES || segCacheBytes > SEG_CACHE_MAX_BYTES) && segCache.size) {
@@ -899,8 +927,17 @@ function segWarmAhead(list, idx, n) {
     }
 }
 
-// Warm cache saat /play (2026-11-07): /play memberi head start — ambil
-// playlist m3u8 di server & prefetch 6 segmen pertama SEBELUM player minta
+// Segmen DIRECT (03 Des 2026): host stream*.online (vidhide/gdframe)
+// terbukti ACAO "*" + tanpa cek Referer - player HP boleh ambil segmen
+// langsung ke upstream tanpa lewat proxy /hls (lebih cepat, hemat egress
+// VM). Host tokenized (sprintcdn/byse, 97bf1/vidara, esse/sharer) TETAP
+// lewat proxy (token bisa terikat IP). gdriveplayer (stream121.space)
+// belum teruji CORS-nya - tetap proxy.
+const SEG_DIRECT_RE = /^(?:[a-z0-9-]+\.)?stream\d+\.online$/i; // stream111.online + lowhls11.stream111.online (gdframe/vidhide, ACAO * terverifikasi 3 Des)
+function isDirectSegUrl(u) { try { return SEG_DIRECT_RE.test(new URL(u).hostname); } catch (e) { return false; } }
+
+// Warm cache saat /play (2026-11-07): /play memberi head start - ambil
+// playlist m3u8 di server & prefetch 10 segmen pertama SEBELUM player minta
 // seg#0. Fire-and-forget: /play tidak menunggu prefetch selesai.
 // Master playlist (vidara: 1 varian) diikuti ke varian dulu.
 async function warmPlayCache(fileUrl) {
@@ -927,7 +964,9 @@ async function warmPlayCache(fileUrl) {
         for (const u of segList) allowDynamicHost(u);
         if (segList.length) {
             for (let i = 0; i < segList.length; i++) segIndex.set(segList[i], { list: segList, idx: i });
-            segWarmAhead(segList, -1, 6); // panaskan 6 segmen pertama
+            // Segmen direct (stream*.online) tidak pernah lewat /hls -
+            // jangan buang egress untuk memanaskannya.
+            if (segList.some((u) => !isDirectSegUrl(u))) segWarmAhead(segList, -1, 10); // panaskan 10 segmen pertama
         }
     } catch (e) { /* warm gagal diam-diam; /hls tetap jalan normal */ }
 }
@@ -968,11 +1007,11 @@ app.get("/hls", async (req, res) => {
     if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
     const ref = (/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : "https://playcdn.de/"));
     // m3u8 dari cache (playlist VOD statis, TTL 5 mnt) — hemat ~3-4 dtk
-    // per playlist. Tetap panaskan 6 segmen pertama dari segList tersimpan.
+    // per playlist. Tetap panaskan 10 segmen pertama dari segList tersimpan.
     if (u.includes(".m3u8")) {
         const mhit = m3u8CacheGet(u);
         if (mhit) {
-            if (mhit.segList && mhit.segList.length) segWarmAhead(mhit.segList, -1, 6);
+            if (mhit.segList && mhit.segList.length && !mhit.directSegs) segWarmAhead(mhit.segList, -1, 10);
             res.set("Content-Type", "application/vnd.apple.mpegurl");
             res.set("Cache-Control", "no-store");
             res.set("X-Zona-Cache", "HIT-m3u8");
@@ -1001,20 +1040,25 @@ app.get("/hls", async (req, res) => {
             for (const m of txt.matchAll(/https?:\/\/[^"'\s<>]+/g)) {
                 try { allowDynamicHost(m[0]); } catch (e) {}
             }
+            // Segmen stream*.online dibiarkan absolut (direct) - player
+            // ambil langsung ke upstream (CORS *, tanpa cek Referer);
+            // yang lain tetap lewat /hls?u= (tokenized / belum teruji).
+            const directSegs = segList.length > 0 && segList.every(isDirectSegUrl);
             txt = txt.split("\n").map(line => {
                 const t = line.trim();
                 if (!t || t.startsWith("#")) {
                     // rewrite URI="..." di tag
-                    return line.replace(/URI="([^"]+)"/g, (_, x) => 'URI="/hls?u=' + encodeURIComponent(new URL(x, base).toString()) + '"');
+                    return line.replace(/URI="([^"]+)"/g, (_, x) => { const abs = new URL(x, base).toString(); return isDirectSegUrl(abs) ? 'URI="' + abs + '"' : 'URI="/hls?u=' + encodeURIComponent(abs) + '"'; });
                 }
-                return "/hls?u=" + encodeURIComponent(new URL(t, base).toString());
+                const abs = new URL(t, base).toString();
+                return isDirectSegUrl(abs) ? abs : "/hls?u=" + encodeURIComponent(abs);
             }).join("\n");
             if (segList.length) {
                 for (let i = 0; i < segList.length; i++) segIndex.set(segList[i], { list: segList, idx: i });
                 if (segIndex.size > 20000) { for (const k of segIndex.keys()) { segIndex.delete(k); if (segIndex.size <= 15000) break; } }
-                segWarmAhead(segList, -1, 6); // panaskan 6 segmen pertama playlist
+                if (!directSegs) segWarmAhead(segList, -1, 10); // panaskan 10 segmen pertama playlist
             }
-            m3u8CacheSet(u, txt, segList);
+            m3u8CacheSet(u, txt, segList, directSegs);
             res.set("Content-Type", "application/vnd.apple.mpegurl");
             res.set("Cache-Control", "no-store");
             res.set("X-Zona-Cache", "MISS-m3u8");
@@ -1026,7 +1070,7 @@ app.get("/hls", async (req, res) => {
         // sebelumnya diminta), sajikan dari memori — tanpa fetch ke CDN.
         const cached = segCacheGet(u);
         const ent = segIndex.get(u);
-        if (ent) segWarmAhead(ent.list, ent.idx, 6);
+        if (ent) segWarmAhead(ent.list, ent.idx, 10);
         if (cached) {
             res.set("Content-Type", cached.ct);
             res.set("Cache-Control", "public, max-age=86400");
@@ -1087,8 +1131,33 @@ app.get("/api", (_, res) => {
     });
 });
 
+// Cache /stream (03 Des 2026): halaman detail memanggil /stream tiap buka
+// judul; tanpa cache resolve ulang 15-22 dtk tiap kali. TTL 120 mnt sama
+// seperti /play (token HLS byse/vidara berlaku ~3 jam, jadi aman).
+// Hanya respons status:true yang di-cache; 404 tidak (judul bisa dapat
+// sumber baru). Map khusus supaya slug /stream tidak mengusir halaman
+// listing dari __listingCache.
+const streamCache = new Map(); // slug -> { out, ts }
+const STREAM_CACHE_TTL_MS = 120 * 60 * 1000;
+const STREAM_CACHE_MAX = 1000;
+function streamCacheGet(slug) {
+    const e = streamCache.get(slug);
+    if (!e) return null;
+    if (Date.now() - e.ts > STREAM_CACHE_TTL_MS) { streamCache.delete(slug); return null; }
+    return e.out;
+}
+function streamCacheSend(req, res, out) {
+    if (out && out.status === true) {
+        if (streamCache.size >= STREAM_CACHE_MAX) { const k = streamCache.keys().next().value; streamCache.delete(k); }
+        streamCache.set(req.params.slug, { out, ts: Date.now() });
+    }
+    return res.json(out);
+}
+
 app.get("/movies/:slug/stream", async (req, res) => {
     try {
+        const scHit = streamCacheGet(req.params.slug);
+        if (scHit) return res.json(scHit);
         let stream = null;
         let vidaraErr = null;
         try {
@@ -1103,7 +1172,7 @@ app.get("/movies/:slug/stream", async (req, res) => {
                 const mv = await movieMuvipro(req.params.slug);
                 if (mv && mv.file) {
                     warmPlayCache(mv.file);
-                    return res.json({ status: true, developers: Developers, result: {
+                    return streamCacheSend(req, res, { status: true, developers: Developers, result: {
                         slug: req.params.slug, provider: "muvipro",
                         title: cleanTitle(mv.title, req.params.slug), poster: mv.poster || null,
                         hls: hlsUrl(mv.file), direct: mv.file
@@ -1113,12 +1182,13 @@ app.get("/movies/:slug/stream", async (req, res) => {
             // FALLBACK gdframe/sharer (resolver alternatif, host cepat)
             try {
                 const g = await gdframeResolve(req.params.slug);
+                if (isGdframeBadFile(g.hlsFinal)) throw new Error("gdframe file salah isi (denylist)");
                 warmPlayCache(g.hlsFinal); // daftarkan host segmen gdriveplayer (fix stall gdframe)
                 // Judul asli dari sumber WP kalau ada; kalau tidak, bersihkan slug.
                 let gdTitle = cleanTitle("", req.params.slug);
                 let gdPoster = null;
                 try { const wp = await wpTitleBySlug(req.params.slug); if (wp && wp.title) { gdTitle = wp.title; gdPoster = wp.image || null; } } catch (_) {}
-                return res.json({ status: true, developers: Developers, result: {
+                return streamCacheSend(req, res, { status: true, developers: Developers, result: {
                     slug: req.params.slug, provider: "gdframe",
                     title: gdTitle, poster: gdPoster,
                     hls: hlsUrl(g.hlsFinal), hls_final: g.hlsFinal
@@ -1130,7 +1200,7 @@ app.get("/movies/:slug/stream", async (req, res) => {
                 try {
                     const wp = await wpTitleBySlug(req.params.slug);
                     if (wp && wp.title) {
-                        return res.json({ status: true, developers: Developers, result: {
+                        return streamCacheSend(req, res, { status: true, developers: Developers, result: {
                             slug: req.params.slug, provider: null, no_stream: true,
                             title: wp.title, poster: wp.image || null, image: wp.image || null,
                             quality: "N/A", rating: "N/A", duration: "N/A",
@@ -1157,7 +1227,7 @@ app.get("/movies/:slug/stream", async (req, res) => {
                 }
             }
         } catch (e) { /* byse gagal — biarkan daftar stream apa adanya */ }
-        res.json({ status: true, developers: Developers, result: stream });
+        return streamCacheSend(req, res, { status: true, developers: Developers, result: stream });
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -1168,9 +1238,17 @@ app.get("/search", async (req, res) => {
         const query = req.query.s;
         const page = parseInt(req.query.page) || 1;
         if (!query) return res.status(400).json({ status: false, developers: Developers, message: "Missing search query (?s=)" });
+        // Cache pencarian 5 mnt (03 Des: tiap cari scrape ulang 6-7 dtk,
+        // call ke-2 pun tetap lambat karena tidak ada cache sama sekali).
+        // Katalog berubah pelan (rilis baru harian) - TTL 5 mnt aman.
+        const sck = "search:" + String(query).toLowerCase().trim() + ":" + page;
+        const shit = __cacheGet(sck, 300000);
+        if (shit) return res.json(shit);
 
         const { results, total_pages } = await searchMovie(query, page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results });
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results };
+        __cacheSet(sck, out);
+        res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -1181,6 +1259,7 @@ app.get("/search", async (req, res) => {
 // (6-21 dtk) tiap request, jadi homepage memuat lama. Cache in-memory agar
 // pengunjung berikutnya langsung dapat. Katalog tidak berubah tiap detik.
 const __listingCache = new Map();
+const __listingCacheMax = 500; // 03 Des: 200 terlalu kecil (genre x halaman x latest x search) - clear-all bikin semua listing dingin berkala
 function __cacheGet(key, ttlMs) {
     const e = __listingCache.get(key);
     if (!e) return null;
@@ -1188,7 +1267,9 @@ function __cacheGet(key, ttlMs) {
     return e.val;
 }
 function __cacheSet(key, val) {
-    if (__listingCache.size > 200) __listingCache.clear();
+    // LRU: buang entri TERLAMA saja, jangan clear-all (03 Des: clear-all saat
+    // >200 entri bikin semua halaman listing dingin serentak 5-19 dtk).
+    if (__listingCache.size >= __listingCacheMax) { const k = __listingCache.keys().next().value; __listingCache.delete(k); }
     __listingCache.set(key, { ts: Date.now(), val });
 }
 

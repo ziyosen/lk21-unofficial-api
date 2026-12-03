@@ -14,10 +14,13 @@
 //   untuk judul idlix-only akan 404 seperti judul tanpa player lainnya.
 // - zonafilm: LISTING + resolver stream (02 Des 2026, zonafilmStream:
 //   WP search by title -> admin-ajax muvipro -> iframe vidhide ->
-//   unpack packed JS -> links.hls2 .m3u8). Playlist .m3u8 TIDAK bisa
-//   di-fetch dari IP server (TLS ditutup) — /play 200 = URL berhasil
-//   diekstrak, bukan bukti mutlak bisa diputar dari HP. Host gdriveplayer
-//   (5/5 film, JS obfuscate 26KB) BELUM ter-decode — follow-up.
+//   unpack packed JS -> links.hls2 .m3u8; lalu byse (03 Des: banyak post
+//   zonafilm HANYA punya byse sebagai sumber hidup - mis. the-legend-of-
+//   the-cat-demon-2024 - sementara gdriveplayer 100% mati di audit
+//   02 Des); lalu gdriveplayer). Playlist .m3u8 TIDAK bisa di-fetch dari
+//   IP server (TLS ditutup) - /play 200 = URL berhasil diekstrak, bukan
+//   bukti mutlak bisa diputar dari HP. Host gdriveplayer (5/5 film, JS
+//   obfuscate 26KB) BELUM ter-decode - follow-up.
 // - film21: KATALOG SAJA (02 Des 2026). Stream-nya morencius (VidHide
 //   white-label, JS packed + token CDN, tidak terjangkau dari VM; satu
 //   embed terbukti links.hls2=null/mati). /play judul film21-only akan
@@ -26,6 +29,7 @@
 "use strict";
 const { ambil } = require("../fetcher");
 const { cleanTitle, canonicalSlug } = require("../title");
+const { byseResolve } = require("./byse"); // byse.js hanya butuh fs/path/worker_threads/crypto - tidak ada circular dep
 
 function wpBases() {
     const defs = [
@@ -692,6 +696,23 @@ async function zonafilmStream(title, opts) {
                         const m3u8 = _extractM3u8(unpacked) || _extractM3u8(emb);
                         if (m3u8) return { file: m3u8, kind: "hls" };
                     } catch (e) { /* embed mati — coba embed berikut */ }
+                }
+                // (4c) Embed byse (byselapuix/bysesayeveum) -> tokenized
+                // .m3u8 via byseResolve (PoW/captcha). Dicoba SETELAH
+                // vidhide (lebih cepat) tapi SEBELUM gdriveplayer -
+                // gdriveplayer 100% mati di audit 02 Des (38/38 502),
+                // dan banyak post zonafilm hanya punya byse sebagai
+                // satu-satunya sumber hidup (mis. the-legend-of-the-
+                // cat-demon-2024). Anggaran PoW dibatasi sisa waktu
+                // zonafilm supaya tidak makan jatah race 30 dtk di route.
+                for (const src of iframes) {
+                    if (left() <= 1000) return null;
+                    if (!/byse\w*\.com\/e\//i.test(src)) continue;
+                    try {
+                        const budget = Math.max(3000, Math.min(20000, left() - 2000));
+                        const r = await byseResolve(src, hit.url, { powBudgetMs: budget });
+                        if (r && r.hls) return { file: r.hls, kind: "hls", provider: "byse" };
+                    } catch (e) { /* embed mati/PoW gagal - coba embed berikut */ }
                 }
                 // (4b) Embed gdriveplayer -> dekripsi XOR -> MP4.
                 for (const src of iframes) {

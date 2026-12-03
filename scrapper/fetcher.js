@@ -1,3 +1,14 @@
+// DRAFT — BUKAN file live, JANGAN deploy langsung.
+// Perbaikan banjir curl Zona Cinema (insiden 3 Des 2026 ~10:56 WIB:
+// 1.170 proses curl, event loop macet, restart 11:14 WIB).
+// Basis: scrapper/fetcher.js md5 80822e34a72763f040a1c82cb54a4c77
+// (identik di zona-cinema-repo / zona-cinema-live / zona-cinema-push).
+// Perubahan HANYA: curl yang kalah race kini di-KILL (SIGKILL) begitu ada
+// pemenang / fast-404, bukan dibiarkan hidup sampai timeout 12 dtk.
+// Perilaku lain tidak berubah: race, timeout, fast-404, maskProxy, prioritas
+// proxy pemenang. Perlu cross-review Hermes sebelum commit/deploy (aturan
+// kerja bersama), lalu deploy ke kedua VM + push GitHub (gabung batch
+// approval yang sudah menunggu, atau approval baru — tanya Bos).
 const { execFile } = require("child_process");
 require("dotenv").config();
 
@@ -7,7 +18,12 @@ require("dotenv").config();
    >100s dan mati di batas waktu Vercel.
    Solusi: RACE — semua jalur (direct + beberapa proxy) ditembak BERSAMAAN
    dengan timeout pendek; yang pertama sukses (HTTP 200, bukan halaman
-   challenge) langsung dipakai, sisanya dibiarkan. Hasilnya <15s. */
+   challenge) langsung dipakai, sisanya dibiarkan. Hasilnya <15s.
+   PERBAIKAN 2026-12-03: "sisanya dibiarkan" adalah sumber banjir curl —
+   tiap ambil() meninggalkan s.d. 12 curl yatim yang hidup penuh 12 dtk,
+   dan satu /play dingin memicu 3-6 ambil() paralel (3 base + rantai stub +
+   gdframe) = puluhan curl; ~15 /play dingin bersamaan ≈ 1.170 curl.
+   Sekarang curl yang kalah langsung di-KILL saat race selesai. */
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 const TIMEOUT_MS = parseInt(process.env.FETCH_TIMEOUT_MS || "12000", 10);
@@ -49,9 +65,13 @@ function isChallenge(body) {
     return /just a moment|tunggu sebentar|cf-chl|challenge-platform/i.test(cek);
 }
 
-/* curl 1x → { status, body } */
+/* curl 1x → { done, kill }. done = Promise<{ status, body }>.
+   kill() = SIGKILL ke proses curl-nya (dipakai pemenang race untuk
+   mematikan curl yang kalah; aman dipanggil berkali-kali / setelah selesai). */
 function curlOnce(url, proxy) {
-    return new Promise((resolve, reject) => {
+    let child = null;
+    let settled = false;
+    const done = new Promise((resolve, reject) => {
         const args = [
             "-s", "-L", "--max-redirs", "4",
             "-m", String(Math.ceil(TIMEOUT_MS / 1000)),
@@ -63,7 +83,8 @@ function curlOnce(url, proxy) {
         ];
         if (proxy) args.unshift("-x", proxy);
         args.push(url);
-        execFile("curl", args, { maxBuffer: 20 * 1024 * 1024, timeout: TIMEOUT_MS + 3000 }, (err, stdout) => {
+        child = execFile("curl", args, { maxBuffer: 20 * 1024 * 1024, timeout: TIMEOUT_MS + 3000 }, (err, stdout) => {
+            settled = true;
             if (err && !stdout) return reject(err);
             const idx = stdout.lastIndexOf("__CURL_CODE__");
             if (idx < 0) return reject(new Error("curl: output tidak terbaca"));
@@ -73,9 +94,17 @@ function curlOnce(url, proxy) {
             resolve({ status, body });
         });
     });
+    return {
+        done,
+        kill() {
+            try { if (child && !settled) child.kill("SIGKILL"); } catch (e) { /* sudah mati */ }
+        },
+    };
 }
 
-/* Race semua jalur; resolve pada pemenang pertama, reject kalau semua gagal */
+/* Race semua jalur; resolve pada pemenang pertama, reject kalau semua gagal.
+   Curl yang kalah langsung di-kill saat race selesai (pemenang / fast-404 /
+   semua gagal) supaya tidak menumpuk jadi ribuan proses. */
 async function ambil(url) {
     /* Normalisasi: buang trailing slash (kecuali root) — /latest/ -> /latest
        menghindari 301 http<->https yang memicu challenge */
@@ -93,12 +122,17 @@ async function ambil(url) {
         let gagal = 0;
         const total = jalur.length;
         const catat = [];
+        const racers = jalur.map((proxy) => ({ proxy, ...curlOnce(url, proxy) }));
 
-        jalur.forEach((proxy) => {
-            curlOnce(url, proxy).then((r) => {
+        const bunuhYangKalah = () => { for (const r of racers) r.kill(); };
+
+        racers.forEach((racer) => {
+            const proxy = racer.proxy;
+            racer.done.then((r) => {
                 if (selesai) return;
                 if (r.status === 200 && !isChallenge(r.body)) {
                     selesai = true;
+                    bunuhYangKalah();
                     /* proxy pemenang didahulukan untuk request berikutnya */
                     if (proxy) {
                         daftarProxy = [proxy, ...daftarProxy.filter(p => p !== proxy)];
@@ -111,6 +145,7 @@ async function ambil(url) {
                        keputusan konten origin, bukan blokir per-IP (blokir
                        CF = 403/challenge, bukan 404). */
                     selesai = true;
+                    bunuhYangKalah();
                     const e = new Error("404 untuk " + url);
                     e.status = 404;
                     reject(e);

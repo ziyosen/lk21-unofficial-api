@@ -7,5 +7,6 @@ module.exports = {
     getYearsSeries: require("./years").getYearsSeries,
     getSeriesByYears: require("./byyears").getSeriesByYears,
     streamSeries: require("./stream").streamSeries,
-    getEpisode: require("./details").getEpisode
+    getEpisode: require("./details").getEpisode,
+    latestSeries: require("./latest").latestSeries
 }
