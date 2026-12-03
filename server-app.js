@@ -294,6 +294,81 @@ const https = require("https");
 // menulis res langsung) supaya race deadline bisa menang tanpa double-response.
 const PLAY_DEADLINE_MS = 30000;
 
+// ===== Semaphore /play (3 Des 2026, patch Muse — defense-in-depth) =====
+// Satu /play dingin bisa memicu 13-78 curl. Paling banyak PLAY_SEMAPHORE_MAX
+// resolve dingin berjalan bersamaan; sisanya ANTRE FIFO. Cache hit + 404
+// blacklist dicek di route SEBELUM acquire (film panas tetap instan).
+// Batas antrean dua lapis: timeout tunggu 20 dtk + antrean maks 30.
+// Kehabisan antrean -> 503 + Retry-After: 5 (saturasi server, bukan rate-limit
+// klien), TIDAK masuk cache/blacklist. Slot dilepas saat race 30 dtk selesai —
+// resolve yang kehabisan race tetap jalan di background (pola lama), tapi slot
+// tidak bisa digantung selamanya.
+function playEnvInt(name, def, min) {
+    const v = parseInt(process.env[name] || "", 10);
+    if (!Number.isFinite(v) || v < min) return def;
+    return v;
+}
+// 3 slot: 4 vCPU, satu resolve dingin = belasan curl + fetch sekuensial + parse
+// cheerio. 3 konkurensi ~ 3x40-78 curl worst-case (bukan 15x), load ~2-3.
+// 2 terlalu pelan; 4 mendekati beban insiden. Bisa diubah via env tanpa redeploy.
+const PLAY_SEMAPHORE_MAX = playEnvInt("PLAY_SEMAPHORE_MAX", 3, 1);
+// 20 dtk: ~satu siklus resolve dingin rata-rata. Yang jauh di belakang antrean
+// lebih baik cepat 503 + retry daripada menggantung 30+30 dtk.
+const PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS = playEnvInt("PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS", 20000, 1000);
+// 30 antrean: pengaman burst supaya memori/antrean tidak tumbuh tanpa batas.
+const PLAY_SEMAPHORE_QUEUE_MAX = playEnvInt("PLAY_SEMAPHORE_QUEUE_MAX", 30, 1);
+class PlaySemaphore {
+    constructor(max, queueTimeoutMs, queueMax) {
+        this.max = max;
+        this.queueTimeoutMs = queueTimeoutMs;
+        this.queueMax = queueMax;
+        this.running = 0;
+        this.queue = []; // FIFO: { resolve, reject, timer, enqueuedAt }
+    }
+    stats() { return { running: this.running, queued: this.queue.length, max: this.max }; }
+    acquire() {
+        if (this.running < this.max) {
+            this.running++;
+            return Promise.resolve(() => this.release());
+        }
+        if (this.queue.length >= this.queueMax) {
+            const err = new Error("play semaphore: antrean penuh");
+            err.code = "PLAY_SEMAPHORE_QUEUE_FULL";
+            err.waitMs = 0;
+            return Promise.reject(err);
+        }
+        return new Promise((resolve, reject) => {
+            const entry = { resolve: resolve, reject: reject, timer: null, enqueuedAt: Date.now() };
+            entry.timer = setTimeout(() => {
+                const i = this.queue.indexOf(entry);
+                if (i !== -1) this.queue.splice(i, 1);
+                const err = new Error("play semaphore: timeout antrean");
+                err.code = "PLAY_SEMAPHORE_TIMEOUT";
+                err.waitMs = Date.now() - entry.enqueuedAt;
+                reject(err);
+            }, this.queueTimeoutMs);
+            this.queue.push(entry);
+        });
+    }
+    release() {
+        this.running = Math.max(0, this.running - 1);
+        // Beri slot ke antrean terdepan (FIFO); timer dibersihkan supaya tidak
+        // menolak waiter yang sudah diberi slot.
+        while (this.running < this.max && this.queue.length) {
+            const entry = this.queue.shift();
+            clearTimeout(entry.timer);
+            this.running++;
+            entry.resolve(() => this.release());
+        }
+    }
+    async run(fn) {
+        const release = await this.acquire();
+        try { return await fn(); }
+        finally { release(); }
+    }
+}
+const playSemaphore = new PlaySemaphore(PLAY_SEMAPHORE_MAX, PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS, PLAY_SEMAPHORE_QUEUE_MAX);
+
 // Cache hasil resolve /play (2026-12-02): film vidara-only butuh ~14 dtk
 // untuk resolve (lk21asia -> admin-ajax -> vidara /api/stream, sekuensial).
 // Token vidara terbukti masih valid setelah ~5 mnt (dan umumnya berjam-jam),
@@ -807,15 +882,26 @@ app.get("/movies/:slug/play", async (req, res) => {
             return res.status(404).json({ status: false, message: "Player tidak ditemukan (blacklisted, coba ?fresh=1)" });
         }
     }
+    // Semaphore /play (3 Des 2026, patch Muse): resolve dingin antre FIFO.
+    // t0 diukur sejak sebelum antre -> timedOut mencakup waktu antre (konservatif,
+    // hasil antrean lama tidak diracuni ke cache). 503 shed tidak cache/blacklist.
     const t0 = Date.now();
-    const out = await Promise.race([
-        resolveMoviePlay(slug),
-        new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), PLAY_DEADLINE_MS))
-    ]);
+    let out;
+    try {
+        out = await playSemaphore.run(() => Promise.race([
+            resolveMoviePlay(slug),
+            new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), PLAY_DEADLINE_MS))
+        ]));
+    } catch (e) {
+        if (e && (e.code === "PLAY_SEMAPHORE_TIMEOUT" || e.code === "PLAY_SEMAPHORE_QUEUE_FULL")) {
+            console.warn("[play-semaphore] shed slug=" + slug + " reason=" + e.code +
+                " waitMs=" + (e.waitMs || 0) + " stats=" + JSON.stringify(playSemaphore.stats()));
+            res.set("Retry-After", "5");
+            return res.status(503).json({ status: false, message: "Server sedang sibuk, coba lagi sebentar.", retry_after_seconds: 5 });
+        }
+        throw e;
+    }
     // 404 karena race 30 dtk kehabisan waktu (bukan "tidak ada player")
-    // JANGAN di-blacklist/cache - filmnya mungkin bisa di-resolve ulang
-    // (mis. PoW byse butuh coba lagi). Kalau tidak, 1x timeout meracuni
-    // judul 6 jam + cache 2 jam (pola "tadi sore bisa, sekarang tidak").
     // 500/502 transient tidak di-blacklist (bisa pulih sendiri).
     const timedOut = Date.now() - t0 >= PLAY_DEADLINE_MS - 100;
     if (out.code === 404 && !timedOut) playNegSet(slug);
