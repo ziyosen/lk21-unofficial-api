@@ -424,6 +424,46 @@ async function _byseSolveToken(code, origin, parentUrl, budgetMs) {
 // tidak bisa diselesaikan server-side -> throw, pemanggil balas
 // "resolver belum tersedia" (jangan menggantung; patuhi deadline /play 15 dtk).
 // ---------------------------------------------------------------------------
+// Verifikasi playlist HLS byse sebelum dikembalikan ke /play (HLS-DEAD ext
+// 04 Des 2026): GET master.m3u8 hasil decrypt (5 dtk, body dibatasi 64KB,
+// dibatalkan setelah cukup — playlist master ~1KB, jangan telan file besar).
+// - 200 + berisi #EXTM3U + (#EXTINF atau #EXT-X-STREAM-INF) -> hidup.
+// - 404/410 -> MATI (file dihapus di CDN) -> false.
+// - 200 tapi bukan playlist / playlist media kosong -> MATI -> false.
+// - Status lain (5xx) atau error jaringan/timeout -> true (JANGAN bunuh):
+//   bisa jadi blip CDN sementara; yang dibunuh hanya yang terbukti mati.
+// Referer mengikuti /hls: SprintCDN (owphbf24/r66nv9ed) pakai
+// layarkaca21.city, host lain pakai parentUrl.
+// ---------------------------------------------------------------------------
+async function _verifyHlsAlive(fileUrl, parentUrl) {
+    try {
+        const u = new URL(fileUrl);
+        const referer = /owphbf24\.com$|r66nv9ed\.com$/i.test(u.hostname)
+            ? "https://layarkaca21.city/"
+            : (parentUrl || "https://layarkaca21.city/");
+        const r = await fetch(fileUrl, {
+            signal: AbortSignal.timeout(5000),
+            headers: { "Referer": referer, "User-Agent": BYSE_UA },
+        });
+        if (r.status === 404 || r.status === 410) return false;
+        if (!r.ok) return true; // 5xx/blip -> fail-safe hidup
+        let txt = "";
+        try {
+            const reader = r.body.getReader();
+            while (txt.length < 65536) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                txt += Buffer.from(value).toString("utf8");
+            }
+            await reader.cancel().catch(() => {});
+        } catch (e) { /* pakai yang sudah terbaca */ }
+        if (!txt.includes("#EXTM3U")) return false;
+        if (txt.includes("#EXT-X-STREAM-INF")) return true; // master playlist
+        if (txt.includes("#EXTINF")) return true; // media playlist berisi segmen
+        return false; // playlist media kosong
+    } catch (e) { return true; }
+}
+
 async function byseResolve(embedUrl, parentUrl, opts) {
     const info = byseEmbedInfo(embedUrl);
     if (!info) throw new Error("byse: embed URL tidak dikenali");
@@ -461,9 +501,20 @@ async function byseResolve(embedUrl, parentUrl, opts) {
     const playback = await _bysePlayback(code, token, origin, parentUrl);
     const data = await byseDecrypt(playback);
     const sources = Array.isArray(data.sources) ? data.sources : [];
-    const best = sources.find((s) => s && s.url) || null;
-    if (!best) throw new Error("byse: tidak ada sources");
-    return { hls: best.url, label: best.label || "1080p", sources, title: data.title || null };
+    // Verifikasi HLS hidup (HLS-DEAD ext 04 Des 2026): file byse bisa
+    // ter-decrypt tapi sudah mati di CDN (proxy /hls 502) — jangan
+    // kembalikan URL mati sebagai /play 200. Coba sumber berikut kalau
+    // ada; kalau semua mati -> throw (pemanggil jatuh ke sumber berikut
+    // / 404 jujur, sama seperti PoW gagal). Fail-safe: verifikasi yang
+    // ambigu (5xx/timeout) dianggap hidup, jadi sumber pertama yang
+    // ambigu langsung dikembalikan tanpa mencoba sisanya.
+    for (const s of sources) {
+        if (!s || !s.url) continue;
+        if (await _verifyHlsAlive(s.url, parentUrl)) {
+            return { hls: s.url, label: s.label || "1080p", sources, title: data.title || null };
+        }
+    }
+    throw new Error("byse: file HLS mati (verifikasi playlist)");
 }
 
 // ---------------------------------------------------------------------------
@@ -663,4 +714,4 @@ function startByseWarmer() {
     return true;
 }
 
-module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow, solvePowParallel, getCachedToken, setCachedToken, refreshByseToken, startByseWarmer, discoverByseEmbed, _extractByseEmbed, _byseSolveToken, _powCodeRemaining, _powCodeRecord };
+module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow, solvePowParallel, getCachedToken, setCachedToken, refreshByseToken, startByseWarmer, discoverByseEmbed, _extractByseEmbed, _byseSolveToken, _powCodeRemaining, _powCodeRecord, _verifyHlsAlive };

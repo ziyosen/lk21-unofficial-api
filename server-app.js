@@ -1118,6 +1118,12 @@ app.get("/hls", async (req, res) => {
         // bisa fallback ke sumber lain (direct / server berikutnya).
         if (!r.ok) return res.status(502).end("upstream " + r.status);
         const ct = r.headers.get("content-type") || "";
+        // FAKE-200 guard (HLS-DEAD ext 04 Des 2026): upstream kadang balas
+        // HTTP 200 berisi JSON error (Streamtape get_video dari IP server:
+        // {"status":500,...} 48B) — bukan video. Jangan pipe sebagai 200;
+        // 502 supaya player fallback ke direct/sumber berikut. Video asli
+        // tidak pernah ber-content-type application/json.
+        if (ct.includes("application/json")) return res.status(502).end("upstream bukan video (json)");
         if (u.includes(".m3u8") || ct.includes("mpegurl")) {
             let txt = await r.text();
             const base = new URL(u);
@@ -1125,6 +1131,14 @@ app.get("/hls", async (req, res) => {
             for (const line of txt.split("\n")) {
                 const t = line.trim();
                 if (t && !t.startsWith("#")) { try { segList.push(new URL(t, base).toString()); } catch (e) {} }
+            }
+            // FAKE-200 guard (HLS-DEAD ext 04 Des 2026): playlist yang
+            // bukan playlist (#EXTM3U tidak ada) atau playlist media
+            // kosong (tanpa #EXTINF dan tanpa varian #EXT-X-STREAM-INF)
+            // = file mati — 502, jangan 200 kosong. Master playlist
+            // wajar: punya varian (segList terisi).
+            if (!txt.includes("#EXTM3U") || (!txt.includes("#EXT-X-STREAM-INF") && segList.length === 0)) {
+                return res.status(502).end("playlist mati/kosong");
             }
             // Daftarkan host segmen yang disebut playlist ini (prefix + brand
             // CDN seneng.store rotasi: esse./fast./... x rosmala/bisniskreatif/...).
@@ -1200,6 +1214,23 @@ app.get("/hls", async (req, res) => {
         res.set("Cache-Control", "public, max-age=86400");
         const reader = r.body.getReader();
         req.on("close", () => reader.cancel().catch(()=>{}));
+        // FAKE-200 guard (HLS-DEAD ext 04 Des 2026): dokumen error kecil
+        // yang lolos sebagai 200 tanpa content-type json (mis. JSON
+        // Streamtape 48B) — video asli tidak pernah berupa dokumen <1KB
+        // yang diawali "{" atau "<". Cek chunk pertama saja; chunk video
+        // normal (>=1KB) langsung ditulis tanpa menunggu.
+        let first = await reader.read();
+        if (first.done) return res.status(502).end("upstream kosong");
+        let second = null;
+        if (first.value.length < 1024) {
+            second = await reader.read();
+            if (second.done) {
+                const b0 = first.value[0];
+                if (b0 === 0x7b || b0 === 0x3c) return res.status(502).end("upstream bukan video (<1KB)");
+            }
+        }
+        if (!res.write(first.value)) await new Promise(ok => res.once("drain", ok));
+        if (second && !second.done) { if (!res.write(second.value)) await new Promise(ok => res.once("drain", ok)); }
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;

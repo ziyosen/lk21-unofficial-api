@@ -55,8 +55,32 @@ function cleanTitle(raw, slug) {
 // atau "download-film-china-reborn-2018-full-movie-sub-indo" ->
 // "china-reborn-2018". Idempotent: canonical(canonical(s)) === canonical(s).
 // Dipakai /play: coba canonical dulu, gagal -> fallback ke slug asli.
+// SLUG_ALIASES — remap eksplisit slug katalog yang RUSAK ke slug bersih
+// yang punya player (04 Des 2026, sapuan P0). Dipakai canonicalSlug di
+// bawah, jadi /play otomatis mencoba slug bersih dulu (resolveMoviePlay
+// sudah mencoba canonical sebelum fallback ke slug asli).
+// Kunci ditulis dalam bentuk TER-DECODE (· U+00B7): Express men-decode
+// %c2%b7 di req.params, sementara katalog menyimpan bentuk %-encoded —
+// pencocokan mencoba bentuk mentah DAN bentuk decodeURIComponent,
+// jadi kedua bentuk tertangani. Tambah entri baru 1 baris per slug;
+// JANGAN taruh logika umum di sini (satu slug rusak != pola).
+const SLUG_ALIASES = {
+    // sorcerer-heavenly-master-%c2%b7-dark-hades-2025: slug katalog
+    // mengandung titik tengah (·); lk21asia hanya punya halaman untuk
+    // slug bersih (pid 8783, p1 vidara HEAD 200 — terverifikasi live
+    // dari VM 04 Des 2026). Slug tanpa tahun juga mengandung ·, jadi
+    // bukan target yang benar.
+    "sorcerer-heavenly-master-·-dark-hades-2025": "sorcerer-heavenly-master-dark-hades-2025",
+};
 function canonicalSlug(slug) {
     let s = String(slug || "");
+    // Remap eksplisit dulu (mentah + ter-decode); kalau kena, langsung
+    // kembalikan — tidak perlu stripping SEO di atasnya.
+    if (SLUG_ALIASES[s]) return SLUG_ALIASES[s];
+    try {
+        const d = decodeURIComponent(s);
+        if (d !== s && SLUG_ALIASES[d]) return SLUG_ALIASES[d];
+    } catch (e) { /* slug bukan %-encoded yang valid — lanjut biasa */ }
     const prefixes = [/^download-film-/i, /^download-/i, /^nonton-/i, /^streaming-/i];
     const suffixes = [
         /-sub-indo-full-movie$/i, /-sub-indonesia-full-movie$/i,
