@@ -1,0 +1,89 @@
+// Forward proxy MINIMAL untuk tes — allowlist ketat, BUKAN open proxy.
+// Dipakai hanya untuk menguji apakah egress Cloudflare Workers (IP Cloudflare
+// sendiri) bisa membuka 3 host yang hard-block dari server kita.
+// Target diizinkan: layarkaca21.dad, drakor.kita.mobi, sankavollerei.web.id
+// Kontrol: example.com (harus 200), lk21asia.com (harus 522 tembus, membuktikan
+// proxy meneruskan apa adanya).
+//
+// Cara pakai: GET https://<worker>.workers.dev/?u=https://layarkaca21.dad/
+// Meneruskan method/headers/body, mengembalikan status + body apa adanya.
+// UA default: Chrome (beberapa host target memblokir UA non-browser — tv13
+// terbukti 403 untuk UA curl, 200 untuk UA Chrome).
+
+const ALLOWLIST = new Set([
+  'layarkaca21.dad',
+  'drakor.kita.mobi',
+  'sankavollerei.web.id',
+  'example.com',
+  'lk21asia.com',
+]);
+
+const CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    const target = url.searchParams.get('u');
+    if (!target) {
+      return new Response(
+        'Usage: ?u=https://<allowed-host>/<path> — allowed: ' +
+          [...ALLOWLIST].join(', '),
+        { status: 400 },
+      );
+    }
+
+    let targetUrl;
+    try {
+      targetUrl = new URL(target);
+    } catch {
+      return new Response('Invalid target URL', { status: 400 });
+    }
+    if (targetUrl.protocol !== 'https:' && targetUrl.protocol !== 'http:') {
+      return new Response('Only http(s) allowed', { status: 400 });
+    }
+    if (!ALLOWLIST.has(targetUrl.hostname)) {
+      return new Response('Host not in allowlist: ' + targetUrl.hostname, {
+        status: 403,
+      });
+    }
+
+    const headers = new Headers(request.headers);
+    headers.delete('host');
+    headers.delete('cf-connecting-ip');
+    headers.delete('cf-ipcountry');
+    headers.delete('cf-ray');
+    headers.delete('cf-visitor');
+    headers.delete('x-forwarded-for');
+    if (!headers.get('user-agent') || headers.get('user-agent').includes('curl')) {
+      headers.set('user-agent', CHROME_UA);
+    }
+
+    let body = undefined;
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      body = request.body;
+    }
+
+    let upstream;
+    try {
+      upstream = await fetch(targetUrl.toString(), {
+        method: request.method,
+        headers,
+        body,
+        redirect: 'manual',
+      });
+    } catch (e) {
+      return new Response('Upstream fetch failed: ' + e.message, { status: 502 });
+    }
+
+    const resHeaders = new Headers(upstream.headers);
+    resHeaders.delete('content-encoding');
+    resHeaders.delete('content-length');
+    resHeaders.set('x-proxy-via', 'cf-workers-test');
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: resHeaders,
+    });
+  },
+};
