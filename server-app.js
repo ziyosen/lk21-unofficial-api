@@ -10,6 +10,8 @@ const { movieBases } = require("./scrapper/bases");
 const { cleanTitle, canonicalSlug } = require("./scrapper/title");
 const { wpTitleBySlug, zonafilmStream, wpSlugByTitle } = require("./scrapper/movies/wpsource");
 const { sohib21Resolve, registerSohibReferer, sohib21RefererFor } = require("./scrapper/movies/sohib21"); // sohib21 (prototype 04 Des 2026)
+const { juraganfilmResolve, registerJuraganReferer, juraganRefererFor } = require("./scrapper/movies/juraganfilm"); // juraganfilm (prototype 04 Des 2026)
+const { bandarResolve } = require("./scrapper/movies/bandar"); // bandar (prototype 04 Des 2026)
 const cors = require("cors");
 const morgan = require("morgan");
 require("dotenv").config();
@@ -222,15 +224,25 @@ async function episodeHls(slug) {
 // lk21asia saat ini TIDAK punya iframe#main-player (tema lama mati), jadi
 // jalur ini adalah resolver utama film. Mengembalikan null bila halaman 404,
 // film tidak punya player muvipro, atau vidara gagal setelah retry.
-// Timeout 8 dtk per fetch (anggaran fail-fast /play 15 dtk).
-async function movieMuvipro(slug) {
+// Timeout halaman 15 dtk (Patch B, 04 Des 2026 — dulu 8 dtk): latensi halaman
+// lk21asia dari VM berfluktuasi 6-12 dtk; fetch 8,76 dtk terbukti abort tepat
+// di 8003 ms (tribeca-25-2026, sumber hidup penuh). Admin-ajax tetap 8 dtk
+// (terukur cepat 0,5-1,2 dtk) supaya fail-fast terjaga untuk judul mati.
+// opts.html (opsional): HTML halaman yang sudah di-fetch pemanggil
+// (stub-check di resolveMoviePlayInner) — dipakai langsung, tanpa fetch
+// ulang halaman lambat yang sama. Kalau tidak ada, fetch seperti biasa.
+const MOVIE_PAGE_TIMEOUT_MS = Math.max(5000, parseInt(process.env.MOVIE_PAGE_TIMEOUT_MS || "15000", 10) || 15000);
+async function movieMuvipro(slug, opts) {
     const base = process.env.LK21_BASE_MOVIE || "";
-    const pageRes = await fetch(base + slug + "/", {
-        signal: AbortSignal.timeout(8000),
-        headers: { "User-Agent": "Mozilla/5.0", "Referer": base }
-    });
-    if (!pageRes.ok) return null;
-    const html = await pageRes.text();
+    let html = (opts && opts.html) || null;
+    if (!html) {
+        const pageRes = await fetch(base + slug + "/", {
+            signal: AbortSignal.timeout(MOVIE_PAGE_TIMEOUT_MS),
+            headers: { "User-Agent": "Mozilla/5.0", "Referer": base }
+        });
+        if (!pageRes.ok) return null;
+        html = await pageRes.text();
+    }
     const $ = cheerio.load(html);
     const title = $("h1.entry-title").first().text().trim() || $("h1").first().text().trim() || slug;
     const poster = $("meta[property=\"og:image\"]").attr("content") || null;
@@ -269,6 +281,34 @@ async function movieMuvipro(slug) {
             }
             // morencius.com: embed ter-obfuscate, belum didukung — lanjut tab berikut
         } catch (e) { /* coba tab berikut */ }
+    }
+    return null;
+}
+
+// Fallback series-misfiled (04 Des 2026, temuan P2): cari link episode 1
+// di HTML halaman indeks series /tv/ dan kembalikan slug episode-nya.
+// Judul serial TV yang tercatat sebagai film me-redirect (301) ke /tv/<slug>/
+// — halaman itu tanpa player muvipro, hanya link episode /eps/<slug>-season-
+// N-episode-N-<tahun>/. Dicocokkan ketat: segmen terakhir href harus
+// "<slug-tanpa-tahun>-season-N-episode-1[-tahun]" (hanya episode 1, aturan
+// Tigers 3 Des — tidak ada fallback diam-diam ke episode berikut).
+// Pengaman: halaman yang PUNYA player muvipro (film beneran) selalu null,
+// walau ada link episode judul lain di dalamnya. Kembalikan null kalau
+// bukan indeks series / tidak ada episode 1 se-basis.
+function findSeriesEpisode1(html, slug) {
+    if (!html || !slug) return null;
+    let $;
+    try { $ = cheerio.load(html); } catch (e) { return null; }
+    if (($("#muvipro_player_content_id").attr("data-id") || "").trim()) return null;
+    const base = String(slug).replace(/-\d{4}$/, "");
+    if (!base) return null;
+    const esc = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp("^" + esc + "-season-\\d+-episode-1(?:-\\d{4})?$", "i");
+    const hrefs = $("a[href]").map((_, el) => $(el).attr("href")).get();
+    for (const h of hrefs) {
+        if (!h) continue;
+        const seg = String(h).split("?")[0].split("#")[0].replace(/\/+$/, "").split("/").filter(Boolean).pop() || "";
+        if (re.test(seg)) return seg;
     }
     return null;
 }
@@ -580,6 +620,7 @@ async function resolveMoviePlayInner(slug, opts) {
            Halaman dramamu: film => iframe videonode langsung; series index =>
            ambil link episode pertama, lalu iframe videonode dari halaman eps.
            Rantai videonode.de/api.php -> playcdn.de/verify terbukti e2e. */
+        let stubHtml = null;
         if (!/-season-\d+-episode-\d+/i.test(slug)) {
             try {
                 const pg0 = await ambil((process.env.LK21_BASE_MOVIE || "") + slug);
@@ -633,6 +674,32 @@ async function resolveMoviePlayInner(slug, opts) {
                             }
                         }
                     }
+                } else {
+                    // Bukan stub: simpan HTML halaman film untuk dipakai
+                    // ulang di bawah (sharer + movieMuvipro) — Patch B.
+                    stubHtml = pg0.data;
+                }
+                // Fallback series-misfiled (04 Des 2026, temuan P2):
+                // halaman yang baru di-fetch (pg0) bisa jadi indeks series
+                // /tv/ — slug film 301 ke sana, tanpa player muvipro, hanya
+                // link episode /eps/.... Kalau link episode 1 se-basis
+                // dengan slug ditemukan, resolve episode 1 via episodeHls
+                // (rantai vidara hidup — terbukti the-remarried-empress-2026
+                // /play 200 @7,8 dtk via episode 1). Ditaruh di sini supaya
+                // tidak perlu fetch ulang halaman lambat (~9-12 dtk) dan
+                // tidak digulung deadline 30 dtk oleh resolver berikut.
+                // Hanya episode 1 (aturan Tigers 3 Des): episode berikut
+                // tidak dicoba diam-diam — kalau episode 1 mati, jatuh ke
+                // resolver lain untuk slug ASLI, lalu 404 jujur.
+                const ep1Slug = findSeriesEpisode1(pg0.data, slug);
+                if (ep1Slug) {
+                    try {
+                        const ep = await episodeHls(ep1Slug);
+                        if (ep && ep.file) {
+                            warmPlayCache(ep.file);
+                            return { code: 200, body: { status: true, title: ep.title || slug, poster: ep.poster || null, hls: hlsUrl(ep.file), direct: ep.file, kind: streamKind(ep.file), is_series: true, episode: ep1Slug } };
+                        }
+                    } catch (e) { /* episode 1 gagal -> lanjut jalur lama */ }
                 }
             } catch (e) { /* bukan stub / gagal -> lanjut jalur lama */ }
         }
@@ -643,13 +710,19 @@ async function resolveMoviePlayInner(slug, opts) {
                 let title = slug;
                 let poster = sh.poster || null;
                 try {
-                    // Judul/poster kosmetik — jangan tahan respons /play
-                    // (ambil() bisa lambat kalau proxy menggantung).
-                    const pg = await Promise.race([
-                        ambil((process.env.LK21_BASE_MOVIE || "") + slug),
-                        new Promise((_, rej) => setTimeout(() => rej(new Error("title timeout")), 3000))
-                    ]);
-                    const $p = cheerio.load(pg.data);
+                    // Judul/poster kosmetik — jangan tahan respons /play.
+                    // Pakai HTML stub-check kalau ada (halaman yang sama,
+                    // sudah di-fetch di awal — Patch B); kalau tidak ada,
+                    // ambil dengan batas 3 dtk seperti sebelumnya.
+                    let htmlForTitle = stubHtml;
+                    if (!htmlForTitle) {
+                        const pg = await Promise.race([
+                            ambil((process.env.LK21_BASE_MOVIE || "") + slug),
+                            new Promise((_, rej) => setTimeout(() => rej(new Error("title timeout")), 3000))
+                        ]);
+                        htmlForTitle = pg.data;
+                    }
+                    const $p = cheerio.load(htmlForTitle);
                     const h1 = $p("h1").first().text().trim().replace(/\s+Sub Indo di Lk21\s*$/i, "");
                     if (h1) title = h1;
                     if (!poster) poster = $p("meta[property=\"og:image\"]").attr("content") || null;
@@ -676,7 +749,7 @@ async function resolveMoviePlayInner(slug, opts) {
         // Film lk21asia (tema muvipro): halaman film -> admin-ajax -> vidara -> m3u8.
         // Resolver utama film saat ini (halaman film tidak punya iframe#main-player).
         try {
-            const mv = await movieMuvipro(slug);
+            const mv = await movieMuvipro(slug, { html: stubHtml });
             if (mv && mv.file) {
                 warmPlayCache(mv.file); // head start: panaskan segmen sebelum player minta
                 return { code: 200, body: { status: true, title: mv.title || slug, poster: mv.poster || null, hls: hlsUrl(mv.file), direct: mv.file } };
@@ -695,6 +768,60 @@ async function resolveMoviePlayInner(slug, opts) {
                 if (isGdframeBadFile(zf.file)) throw new Error("zonafilm file salah isi (denylist)");
                 allowDynamicHost(zf.file);
                 return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(zf.file), direct: zf.file, kind: zf.kind || streamKind(zf.file), provider: "zonafilm-" + (zf.provider || (zf.kind === "mp4" ? "gdriveplayer" : "vidhide")) } };
+            }
+        } catch (e) { /* lanjut ke jalur berikut */ }
+        // Resolver juraganfilm (04 Des 2026, prototype): sumber ke-5 untuk
+        // judul STILL-404 (67/564 tertutup juragan, Probe B). SETELAH
+        // zonafilmStream (judul yang zonafilm bisa layani tidak boleh
+        // melambat) dan SEBELUM rantai lk21asia/layarkaca21 yang lambat
+        // (judul juragan terbukti tidak ada di mirror itu — rantai itu
+        // hanya buang waktu buat mereka; judul yang rantai itu bisa
+        // layani hanya tertunda selama discovery juragan gagal, maks.
+        // 12 dtk dan dipotong cadangan deadline). Budget: sisa deadline
+        // /play dikurangi cadangan 2 dtk, maks 12 dtk; kurang dari 3 dtk
+        // sisa -> lewati langsung (jangan mulai yang tak bisa selesai).
+        // MP4 TIDAK di-warmPlayCache (token + Referer embed; warm tanpa
+        // Referer benar = 403 sia-sia); Referer embed dicatat ke registry
+        // supaya /hls bisa meneruskannya (lihat registerJuraganReferer).
+        // kind "mp4" eksplisit; hlsUrl() berakhiran file.mp4 sehingga
+        // frontend masuk cabang MP4 native (v.src = proxy /hls).
+        try {
+            const _jgRemain = (opts && opts.deadlineAt ? opts.deadlineAt - Date.now() : 12000) - 2000;
+            if (_jgRemain >= 3000) {
+                const jg = await juraganfilmResolve(slug, { timeoutMs: Math.min(12000, _jgRemain), deadlineAt: opts && opts.deadlineAt });
+                if (jg && jg.file) {
+                    registerJuraganReferer(jg.file, jg.embedUrl);
+                    return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(jg.file), direct: jg.file, kind: "mp4", provider: "juraganfilm", embedUrl: jg.embedUrl } };
+                }
+            }
+        } catch (e) { /* lanjut ke jalur berikut */ }
+        // Resolver bandar (04 Des 2026, prototype): bandarlayarkaca21.com
+        // -> window.WS -> embed byse -> HLS SprintCDN (owphbf24, host yang
+        // sama dengan stream layarkaca21.city). SETELAH zonafilmStream
+        // (judul yang zonafilm bisa layani tidak boleh melambat) dan
+        // SEBELUM rantai lk21asia/layarkaca21 yang lambat. CATATAN POSISI:
+        // bila patch juraganfilm mendarat lebih dulu, langkah yang
+        // dimaksud adalah SETELAH juraganfilm (urutan akhir: zonafilm ->
+        // juraganfilm -> bandar -> lk21asia) — patch ini ditulis terhadap
+        // b860bdf yang BELUM berisi langkah juraganfilm, jadi komentar ini
+        // yang menandai tempatnya; rebase diperlukan bila juraganfilm
+        // sudah masuk (lihat NOTES §7 — potensi konflik dengan patch A+B
+        // yang juga menyentuh area resolve ini). Budget: sisa deadline
+        // /play dikurangi cadangan 2 dtk, maks 12 dtk; kurang dari 3 dtk
+        // sisa -> lewati langsung (jangan mulai yang tak bisa selesai).
+        // HLS DI-warmPlayCache seperti zonafilm/byse (master owphbf24
+        // sudah dipetakan Referer-nya ke layarkaca21.city di warmPlayCache
+        // + /hls — terbukti probe 3: master 200 dengan Referer itu;
+        // TIDAK ada perubahan /hls di patch ini). kind "hls" eksplisit;
+        // provider "bandar" supaya cache-hit tidak tertukar.
+        try {
+            const _bdRemain = (opts && opts.deadlineAt ? opts.deadlineAt - Date.now() : 12000) - 2000;
+            if (_bdRemain >= 3000) {
+                const bd = await bandarResolve(slug, { timeoutMs: Math.min(12000, _bdRemain), deadlineAt: opts && opts.deadlineAt });
+                if (bd && bd.hls) {
+                    warmPlayCache(bd.hls);
+                    return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(bd.hls), direct: bd.hls, kind: "hls", provider: "bandar", filmUrl: bd.filmUrl, embedUrl: bd.embedUrl } };
+                }
             }
         } catch (e) { /* lanjut ke jalur berikut */ }
         // Resolver sohib21 (04 Des 2026, prototype): sohib21.ink ->
@@ -937,6 +1064,7 @@ app.get("/movies/:slug/play", async (req, res) => {
             // Sohib21: daftarkan lagi Referer embed VIDCUY (registry TTL
             // 120 mnt bisa kedaluwarsa sebelum cache /play) supaya /hls
             // tetap bisa meneruskan Referer embed saat player minta MP4.
+            if (hit.body && hit.body.provider === "juraganfilm" && hit.body.embedUrl && u) registerJuraganReferer(u, hit.body.embedUrl);
             if (hit.body && hit.body.provider === "sohib21" && hit.body.kind === "mp4" && hit.body.embedUrl && u) registerSohibReferer(u, hit.body.embedUrl);
             return res.status(hit.code).json(hit.body);
         }
@@ -1163,7 +1291,7 @@ app.get("/hls", async (req, res) => {
     let h; try { h = new URL(u).hostname; } catch { return res.status(400).end("bad url"); }
     // CDN rotasi sumber memakai pola <hewan>.<brand>.xyz (duck/bunny/cat/... × qornexia/blaytoro/...)
     // + byse/SprintCDN: edge*.sprintcdn.owphbf24.com (resolver bysesayeveum, HLS 1080p).
-    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
+    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
     // Sohib21 (04 Des 2026): VIDCUY MP4 (r2.cdnvidcuy.xyz) — Referer =
     // halaman embed vidcuy/crotvids dari registry server-side (pola
     // juraganfilm); tanpa entri registry, pakai origin vidcuy (probe:
@@ -1173,9 +1301,12 @@ app.get("/hls", async (req, res) => {
     // 200 TANPA Referer di semua tingkat — Referer di sini hanya
     // konsistensi dengan kondisi probe, bukan syarat.
     const isVidcuy = /\.r2\.cdnvidcuy\.xyz$/i.test(h);
-    const ref = isVidcuy
+    const isIcefile = /\.icefile\.web\.id$/i.test(h);
+    const ref = isIcefile
+        ? (juraganRefererFor(u) || "https://tv54.juragan.film/")
+        : (isVidcuy
         ? (sohib21RefererFor(u) || "https://vidcuy.xyz/")
-        : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/"))));
+        : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/")))));
     // m3u8 dari cache (playlist VOD statis, TTL 5 mnt) — hemat ~3-4 dtk
     // per playlist. Tetap panaskan 10 segmen pertama dari segList tersimpan.
     if (u.includes(".m3u8")) {
@@ -1194,7 +1325,25 @@ app.get("/hls", async (req, res) => {
         // bukan 30 dtk — streaming progresif satu film berlangsung lama,
         // abort 30 dtk akan memotong putaran di tengah jalan. Req close
         // dari player tetap membatalkan reader (lihat bawah).
-        const r = await fetch(u, { signal: AbortSignal.timeout(isVidcuy ? 600000 : 30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref, ...(isVidcuy && req.headers.range ? { "Range": req.headers.range } : {}) } });
+        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref, ...((isVidcuy || isIcefile) && req.headers.range ? { "Range": req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
+        // Juraganfilm MP4 dingin (04 Des 2026, terbukti live): icefile
+        // membalas 202 {"success":false,"code":202,"retryAfter":3} saat
+        // file belum hangat di PoP Cloudflare yang melayani request itu
+        // (FRA hangat/206, CDG dingin/202 — 202 ini state per-PoP,
+        // BUKAN timer: 6x poll ke CDG 18 dtk tetap 202). Ulangi GET
+        // CEPAT (jeda 0,5 dtk, koneksi baru tiap percobaan supaya bisa
+        // pindah PoP hangat — terbukti 10/12 -> 206) sampai 206 / maks
+        // 12 percobaan. Tanpa ini player menerima JSON 202 sebagai
+        // video. Kalau tetap 202 setelah itu -> 502 jujur di bawah
+        // (bukan video palsu).
+        if (isIcefile) {
+            for (let att = 0; att < 12 && r.status === 202; att++) {
+                try { if (r.body) await r.body.cancel(); } catch (e) { /* abaikan */ }
+                await new Promise((ok) => setTimeout(ok, 500));
+                r = await fetch(u, { signal: AbortSignal.timeout(600000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref, "Connection": "close", ...(req.headers.range ? { "Range": req.headers.range } : {}) } });
+            }
+            if (r.status === 202) return res.status(502).end("upstream warming (202)");
+        }
         // Upstream gagal (mis. streamix.so 521) -> JANGAN pipe halaman error HTML
         // sebagai video 200 (false success). Teruskan statusnya supaya player
         // bisa fallback ke sumber lain (direct / server berikutnya).
@@ -1289,7 +1438,7 @@ app.get("/hls", async (req, res) => {
         res.set("X-Zona-Cache", "MISS");
         // Sohib21 VIDCUY MP4: teruskan status 206 + header Range upstream
         // (tanpa ini respons selalu 200 dan seeking <video> rusak).
-        if (isVidcuy) {
+        if (isVidcuy || isIcefile) {
             res.status(r.status);
             for (const hn of ["content-range", "content-length", "accept-ranges"]) {
                 const hv = r.headers.get(hn);
