@@ -1,18 +1,11 @@
-const cheerio = require("cheerio");
-const { ambil } = require("../fetcher");
+const { fetchSeriesPage } = require("./fallback");
 require("dotenv").config();
 
 /* Listing series per tahun — sumber lk21asia.com (tema GMR): /year/<tahun>/.
    Hasil difilter series saja (is_series dari parser GMR). */
 async function getSeriesByYears(yearsid, page = 1) {
     try {
-        const base = String(process.env.LK21_BASE_SERIES || "").replace(/\/?$/, "/");
-        const fetchPage = async (p) => {
-            const url = p > 1 ? `${base}year/${yearsid}/page/${p}/` : `${base}year/${yearsid}/`;
-            const response = await ambil(url);
-            const $ = cheerio.load(response.data);
-            return require("../listing").parseListing($);
-        };
+        const fetchPage = async (p) => fetchSeriesPage((base) => p > 1 ? `${base}year/${yearsid}/page/${p}/` : `${base}year/${yearsid}/`);
         let { total_pages, movies } = await fetchPage(page);
         const series = movies.filter((x) => x.is_series);
         let p = page;

@@ -19,7 +19,6 @@ const ALLOWLIST = new Set([
   'example.com',
   'lk21asia.com',
   // Mirror lk21 tambahan (Bos, 03:29 WIB 5 Des — "hajar semua"):
-  'tv13.lk21official.cc',
   'lk21film.top',
   'lk21layarkacafilm.vip',
   'lk21-layarkaca21.fit',

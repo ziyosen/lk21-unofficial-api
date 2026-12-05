@@ -1,5 +1,4 @@
-const cheerio = require("cheerio");
-const { ambil } = require("../fetcher");
+const { fetchSeriesPage } = require("./fallback");
 require("dotenv").config();
 
 /* Listing series terbaru — sumber lk21asia.com (tema GMR).
@@ -7,13 +6,7 @@ require("dotenv").config();
    Hasil difilter series saja (is_series dari parser GMR). */
 async function latestSeries(page = 1) {
     try {
-        const base = String(process.env.LK21_BASE_SERIES || "").replace(/\/?$/, "/");
-        const fetchPage = async (p) => {
-            const url = p > 1 ? `${base}tv/page/${p}/` : `${base}tv/`;
-            const response = await ambil(url);
-            const $ = cheerio.load(response.data);
-            return require("../listing").parseListing($);
-        };
+        const fetchPage = async (p) => fetchSeriesPage((base) => p > 1 ? `${base}tv/page/${p}/` : `${base}tv/`);
         let { total_pages, movies } = await fetchPage(page);
         const series = movies.filter((x) => x.is_series);
         let p = page;

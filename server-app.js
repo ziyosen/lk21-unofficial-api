@@ -9,6 +9,7 @@ try { startByseWarmer(); } catch (e) { console.error("byse warmer gagal start:",
 const { movieBases } = require("./scrapper/bases");
 const { cleanTitle, canonicalSlug } = require("./scrapper/title");
 const { wpTitleBySlug, zonafilmStream, wpSlugByTitle } = require("./scrapper/movies/wpsource");
+const { sohib21Resolve, registerSohibReferer, sohib21RefererFor } = require("./scrapper/movies/sohib21"); // sohib21 (prototype 04 Des 2026)
 const cors = require("cors");
 const morgan = require("morgan");
 require("dotenv").config();
@@ -676,6 +677,41 @@ async function resolveMoviePlayInner(slug, opts) {
                 return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(zf.file), direct: zf.file, kind: zf.kind || streamKind(zf.file), provider: "zonafilm-" + (zf.provider || (zf.kind === "mp4" ? "gdriveplayer" : "vidhide")) } };
             }
         } catch (e) { /* lanjut ke jalur berikut */ }
+        // Resolver sohib21 (04 Des 2026, prototype): sohib21.ink ->
+        // VIDCUY MP4 (r2.cdnvidcuy.xyz) atau ASIASTREAM HLS
+        // (watch.asiastream.cc). SETELAH zonafilmStream (judul yang
+        // zonafilm bisa layani tidak boleh melambat) dan SEBELUM rantai
+        // lk21asia/layarkaca21 yang lambat (judul sohib21 terbukti tidak
+        // ada di mirror itu saat lk21asia down — rantai itu hanya buang
+        // waktu buat mereka). CATATAN POSISI: bila patch juraganfilm /
+        // bandar mendarat lebih dulu, langkah yang dimaksud adalah
+        // SETELAH bandar (urutan akhir: zonafilm -> juraganfilm ->
+        // bandar -> sohib21 -> lk21asia) — patch ini ditulis terhadap
+        // b860bdf yang BELUM berisi langkah juraganfilm/bandar, jadi
+        // rebase diperlukan (lihat NOTES §7). Budget: sisa deadline
+        // /play dikurangi cadangan 2 dtk, maks 12 dtk; kurang dari 3 dtk
+        // sisa -> lewati langsung (jangan mulai yang tak bisa selesai).
+        // MP4: Referer embed dicatat ke registry supaya /hls bisa
+        // meneruskannya (lihat registerSohibReferer); TIDAK di-warm
+        // (warm tanpa Referer embed = sia-sia bila hotlink diperketat).
+        // HLS: di-warmPlayCache seperti zonafilm/byse (master
+        // asiastream terbukti 200 tanpa Referer; host segmen didaftarkan
+        // dinamis dari playlist). kind eksplisit ("mp4"/"hls");
+        // provider "sohib21" supaya cache-hit tidak tertukar.
+        try {
+            const _shRemain = (opts && opts.deadlineAt ? opts.deadlineAt - Date.now() : 12000) - 2000;
+            if (_shRemain >= 3000) {
+                const sh = await sohib21Resolve(slug, { timeoutMs: Math.min(12000, _shRemain), deadlineAt: opts && opts.deadlineAt });
+                if (sh && sh.file) {
+                    registerSohibReferer(sh.file, sh.embedUrl);
+                    return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(sh.file), direct: sh.file, kind: "mp4", provider: "sohib21", filmUrl: sh.filmUrl, embedUrl: sh.embedUrl } };
+                }
+                if (sh && sh.hls) {
+                    warmPlayCache(sh.hls);
+                    return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(sh.hls), direct: sh.hls, kind: "hls", provider: "sohib21", label: sh.label || null, filmUrl: sh.filmUrl, embedUrl: sh.embedUrl } };
+                }
+            }
+        } catch (e) { /* lanjut ke jalur berikut */ }
         // Coba film dulu (tv12), lalu series (tv9) — katalog mencampur keduanya.
         // Multi-source: kedua base film (lk21asia + layarkaca21.city) + base series.
         // Semua base diambil PARALEL (bukan satu-satu): satu ambil() bisa
@@ -878,6 +914,10 @@ app.get("/movies/:slug/play", async (req, res) => {
             // supaya segmen pertama langsung HIT saat player minta.
             const u = hit.body && (hit.body.direct || hit.body.hls_final);
             if (u) warmPlayCache(u);
+            // Sohib21: daftarkan lagi Referer embed VIDCUY (registry TTL
+            // 120 mnt bisa kedaluwarsa sebelum cache /play) supaya /hls
+            // tetap bisa meneruskan Referer embed saat player minta MP4.
+            if (hit.body && hit.body.provider === "sohib21" && hit.body.kind === "mp4" && hit.body.embedUrl && u) registerSohibReferer(u, hit.body.embedUrl);
             return res.status(hit.code).json(hit.body);
         }
         // Blacklist stream-kosong (usulan Muse): 404 cepat tanpa resolve ulang.
@@ -1097,8 +1137,19 @@ app.get("/hls", async (req, res) => {
     let h; try { h = new URL(u).hostname; } catch { return res.status(400).end("bad url"); }
     // CDN rotasi sumber memakai pola <hewan>.<brand>.xyz (duck/bunny/cat/... × qornexia/blaytoro/...)
     // + byse/SprintCDN: edge*.sprintcdn.owphbf24.com (resolver bysesayeveum, HLS 1080p).
-    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
-    const ref = (/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : "https://playcdn.de/"));
+    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
+    // Sohib21 (04 Des 2026): VIDCUY MP4 (r2.cdnvidcuy.xyz) — Referer =
+    // halaman embed vidcuy/crotvids dari registry server-side (pola
+    // juraganfilm); tanpa entri registry, pakai origin vidcuy (probe:
+    // Range 206 JUGA tanpa Referer, jadi fallback ini kemungkinan
+    // besar tetap jalan). ASIASTREAM (watch.asiastream.cc; host segmen
+    // mis. asiatik01.site didaftarkan dinamis dari playlist) terbukti
+    // 200 TANPA Referer di semua tingkat — Referer di sini hanya
+    // konsistensi dengan kondisi probe, bukan syarat.
+    const isVidcuy = /\.r2\.cdnvidcuy\.xyz$/i.test(h);
+    const ref = isVidcuy
+        ? (sohib21RefererFor(u) || "https://vidcuy.xyz/")
+        : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/"))));
     // m3u8 dari cache (playlist VOD statis, TTL 5 mnt) — hemat ~3-4 dtk
     // per playlist. Tetap panaskan 10 segmen pertama dari segList tersimpan.
     if (u.includes(".m3u8")) {
@@ -1112,7 +1163,12 @@ app.get("/hls", async (req, res) => {
         }
     }
     try {
-        const r = await fetch(u, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref } });
+        // Sohib21 VIDCUY MP4: teruskan Range browser ke upstream (player
+        // <video> butuh seek; tanpa ini seeking mati) dan timeout 10 mnt,
+        // bukan 30 dtk — streaming progresif satu film berlangsung lama,
+        // abort 30 dtk akan memotong putaran di tengah jalan. Req close
+        // dari player tetap membatalkan reader (lihat bawah).
+        const r = await fetch(u, { signal: AbortSignal.timeout(isVidcuy ? 600000 : 30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref, ...(isVidcuy && req.headers.range ? { "Range": req.headers.range } : {}) } });
         // Upstream gagal (mis. streamix.so 521) -> JANGAN pipe halaman error HTML
         // sebagai video 200 (false success). Teruskan statusnya supaya player
         // bisa fallback ke sumber lain (direct / server berikutnya).
@@ -1205,6 +1261,15 @@ app.get("/hls", async (req, res) => {
             }
         }
         res.set("X-Zona-Cache", "MISS");
+        // Sohib21 VIDCUY MP4: teruskan status 206 + header Range upstream
+        // (tanpa ini respons selalu 200 dan seeking <video> rusak).
+        if (isVidcuy) {
+            res.status(r.status);
+            for (const hn of ["content-range", "content-length", "accept-ranges"]) {
+                const hv = r.headers.get(hn);
+                if (hv) res.set(hn === "content-range" ? "Content-Range" : hn === "content-length" ? "Content-Length" : "Accept-Ranges", hv);
+            }
+        }
         const ctUp = ct;
         // CDN kadang salah label segmen TS (image/x-pict, font/woff, ...) — paksa
         // video/mp2t bila tipenya bukan media, biar player HP ketat tetap terima
@@ -1574,8 +1639,13 @@ app.get("/series/year/:year", async (req, res) => {
 app.get("/series/latest", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
+        const ck = "series-latest:" + page;
+        const hit = __cacheGet(ck, 600000);
+        if (hit) return res.json(hit);
         const { total_pages, series } = await latestSeries(page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: series });
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        __cacheSet(ck, out);
+        res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -1589,8 +1659,13 @@ app.get("/series/latest", async (req, res) => {
 app.get("/series/featured", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
+        const ck = "series-featured:" + page;
+        const hit = __cacheGet(ck, 600000);
+        if (hit) return res.json(hit);
         const { total_pages, series } = await latestSeries(page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: series });
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        __cacheSet(ck, out);
+        res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -1599,8 +1674,13 @@ app.get("/series/featured", async (req, res) => {
 app.get("/series/updated", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
+        const ck = "series-updated:" + page;
+        const hit = __cacheGet(ck, 600000);
+        if (hit) return res.json(hit);
         const { total_pages, series } = await latestSeries(page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: series });
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        __cacheSet(ck, out);
+        res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }

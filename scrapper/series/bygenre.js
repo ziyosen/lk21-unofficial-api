@@ -1,24 +1,18 @@
-const cheerio = require("cheerio");
-const { ambil } = require("../fetcher");
+const { fetchSeriesPage } = require("./fallback");
 const { wpBases, wpByCategory, mergeWpMovies } = require("../movies/wpsource");
 require("dotenv").config();
 
 /* Listing series — sumber lk21asia.com (tema GMR).
    Genre di sana: /category/<slug>/ (bukan /genre/).
    Hasil difilter series saja (is_series dari parser GMR).
-   Kalau kategori tidak ada di upstream (404, mis. /category/18) — fallback
-   ke sumber WP lalu kembalikan kosong (bukan 500) bila memang tidak ada
-   series di genre itu (02 Des 2026). Error non-404 (gangguan jaringan)
-   tetap dilempar supaya outage terlihat. */
+   Kalau kategori tidak ada di upstream (404 di SEMUA base, mis. /category/18)
+   — fallback ke sumber WP lalu kembalikan kosong (bukan 500) bila memang
+   tidak ada series di genre itu (02 Des 2026). Error non-404 (gangguan
+   jaringan) dicoba dulu ke base berikut (fallback.js); kalau semua base
+   gagal, tetap dilempar supaya outage terlihat. */
 async function getSeriesByGenre(genreid, page = 1) {
     try {
-        const base = String(process.env.LK21_BASE_SERIES || "").replace(/\/?$/, "/");
-        const fetchPage = async (p) => {
-            const url = p > 1 ? `${base}category/${genreid}/page/${p}/` : `${base}category/${genreid}/`;
-            const response = await ambil(url);
-            const $ = cheerio.load(response.data);
-            return require("../listing").parseListing($);
-        };
+        const fetchPage = async (p) => fetchSeriesPage((base) => p > 1 ? `${base}category/${genreid}/page/${p}/` : `${base}category/${genreid}/`);
         let { total_pages, movies } = await fetchPage(page);
         const series = movies.filter((x) => x.is_series);
         let p = page;
