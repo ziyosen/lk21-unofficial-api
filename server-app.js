@@ -366,6 +366,25 @@ const PLAY_SEMAPHORE_MAX = playEnvInt("PLAY_SEMAPHORE_MAX", 3, 1);
 const PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS = playEnvInt("PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS", 10000, 1000);
 // 30 antrean: pengaman burst supaya memori/antrean tidak tumbuh tanpa batas.
 const PLAY_SEMAPHORE_QUEUE_MAX = playEnvInt("PLAY_SEMAPHORE_QUEUE_MAX", 30, 1);
+
+// ===== Soft-budget fase awal /play (6 Des 2026, patch Muse — diagnosis
+// Hermes 5 Des 17:29 WIB) =====
+// bandarResolve cuma ~4 dtk (terbukti VM + gateway), tapi /play Models vs
+// Werewolves 404 3x karena fase awal lk21asia (stub-check/sharer/
+// episodeHls/movieMuvipro) makan seluruh 30 dtk sebelum bandar kebagian:
+// ambil() tanpa timeout internal bisa 12 dtk/panggilan (FETCH_TIMEOUT_MS),
+// stub saja bisa 3x ambil + 2x fetch 8 dtk; movieMuvipro/episodeHls loop
+// tab @ 8-10 dtk/fetch tanpa batas total. PLAY_DEADLINE TETAP 30 dtk
+// (UX klik sudah jalan — naikin deadline cuma nunda 404); fase awal
+// dibatasi 14 dtk total (env PLAY_EARLY_BUDGET_MS), sisanya >=16 dtk
+// untuk zonafilm -> juraganfilm -> bandar -> sohib21. Fase lk21asia TIDAK
+// dilewati — dia masih resolver utama banyak judul (muvipro AJAX); skip
+// penuh = regression judul yang sekarang 200.
+// Cadangan rantai akhir (env PLAY_LATE_RESERVE_MS, default 10 dtk):
+// juraganfilm ~4 dtk + bandar ~4 dtk + sohib21 — zonafilm tidak boleh
+// makan sisa sampai cadangan ini habis.
+const PLAY_EARLY_BUDGET_MS = playEnvInt("PLAY_EARLY_BUDGET_MS", 14000, 1000);
+const PLAY_LATE_RESERVE_MS = playEnvInt("PLAY_LATE_RESERVE_MS", 10000, 1000);
 class PlaySemaphore {
     constructor(max, queueTimeoutMs, queueMax) {
         this.max = max;
@@ -611,6 +630,16 @@ async function followExternalPlayer(slug, opts) {
 }
 
 async function resolveMoviePlayInner(slug, opts) {
+    // Soft-budget fase awal (6 Des 2026): deadline absolut dari route
+    // (t0 + 30 dtk, sudah termasuk waktu antre semaphore); fase awal
+    // (stub/sharer/episode/muvipro) berakhir di earlyDeadline — paling
+    // lambat 14 dtk sejak inner mulai, dan tidak pernah makan cadangan
+    // rantai akhir (10 dtk). Kalau antrean semaphore sudah makan waktu,
+    // earlyDeadline bisa sudah lewat -> earlyLeft() = 0 -> semua langkah
+    // awal langsung null (raceMs) dan rantai lompat ke zonafilm dst.
+    const playDeadlineAt = (opts && opts.deadlineAt) || (Date.now() + PLAY_DEADLINE_MS);
+    const earlyDeadline = Math.min(Date.now() + PLAY_EARLY_BUDGET_MS, playDeadlineAt - PLAY_LATE_RESERVE_MS);
+    const earlyLeft = () => Math.max(0, earlyDeadline - Date.now());
     try {
         /* Deteksi redirect-stub DINI (2 Des 2026): tv12/<slug> untuk banyak
            judul series/film kini hanya halaman "Anda akan dialihkan ke Lk21
@@ -623,13 +652,13 @@ async function resolveMoviePlayInner(slug, opts) {
         let stubHtml = null;
         if (!/-season-\d+-episode-\d+/i.test(slug)) {
             try {
-                const pg0 = await ambil((process.env.LK21_BASE_MOVIE || "") + slug);
+                const pg0 = await raceMs(ambil((process.env.LK21_BASE_MOVIE || "") + slug), earlyLeft());
                 if (/dialihkan\s+ke|nontondrama/i.test((cheerio.load(pg0.data)("h1").first().text() || ""))) {
                     const $0 = cheerio.load(pg0.data);
                     const tgt0 = $0("a[href]").map((_, el) => $0(el).attr("href")).get()
                         .find((h) => /^https?:\/\/(dramamu\.lk21\.de|tv\d*\.nontondrama\.(vip|my))\//.test(h));
                     if (tgt0) {
-                        const pg1 = await ambil(tgt0);
+                        const pg1 = await raceMs(ambil(tgt0), earlyLeft());
                         const $1 = cheerio.load(pg1.data);
                         let ifr1 = $1("iframe").map((_, el) => $1(el).attr("src")).get()
                             .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u));
@@ -642,7 +671,7 @@ async function resolveMoviePlayInner(slug, opts) {
                                     .find((h) => /-season-\d+-episode-\d+(?:-\d{4})?$/.test(h));
                             if (ep1) {
                                 const epUrl = /^https?:\/\//.test(ep1) ? ep1 : new URL(ep1, tgt0).toString();
-                                const pg2 = await ambil(epUrl);
+                                const pg2 = await raceMs(ambil(epUrl), earlyLeft());
                                 const $2 = cheerio.load(pg2.data);
                                 ifr1 = $2("iframe").map((_, el) => $2(el).attr("src")).get()
                                     .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u));
@@ -656,7 +685,7 @@ async function resolveMoviePlayInner(slug, opts) {
                             const mv0 = /\/iframe3\/([a-z0-9]+)\/([A-Za-z0-9_-]+)/.exec(ifr1);
                             if (mv0) {
                                 const er0 = await fetch("https://videonode.de/api.php", {
-                                    signal: AbortSignal.timeout(8000),
+                                    signal: AbortSignal.timeout(Math.max(1, Math.min(8000, earlyLeft()))),
                                     method: "POST",
                                     headers: { "Content-Type": "application/x-www-form-urlencoded", "Referer": ifr1, "User-Agent": "Mozilla/5.0" },
                                     body: `host=${mv0[1]}&id=${mv0[2]}`
@@ -664,7 +693,7 @@ async function resolveMoviePlayInner(slug, opts) {
                                 const ej0 = await er0.json();
                                 if (ej0 && ej0.embedUrl) {
                                     const s0 = new URL(ej0.embedUrl).pathname.split("/").filter(Boolean).pop();
-                                    const vr0 = await fetch("https://playcdn.de/verify/" + encodeURIComponent(s0), { signal: AbortSignal.timeout(8000), headers: { "Referer": ej0.embedUrl, "User-Agent": "Mozilla/5.0" } });
+                                    const vr0 = await fetch("https://playcdn.de/verify/" + encodeURIComponent(s0), { signal: AbortSignal.timeout(Math.max(1, Math.min(8000, earlyLeft()))), headers: { "Referer": ej0.embedUrl, "User-Agent": "Mozilla/5.0" } });
                                     const vj0 = await vr0.json();
                                     if (vj0 && vj0.fileUrl) {
                                         warmPlayCache(vj0.fileUrl);
@@ -705,7 +734,7 @@ async function resolveMoviePlayInner(slug, opts) {
         }
         // Jalur baru: sharer.link 540.php -> m3u8 langsung (tema baru tanpa iframe#main-player)
         try {
-            const sh = await sharerHls(slug);
+            const sh = await raceMs(sharerHls(slug), earlyLeft());
             if (sh && sh.file) {
                 let title = slug;
                 let poster = sh.poster || null;
@@ -734,7 +763,7 @@ async function resolveMoviePlayInner(slug, opts) {
         // Episode series (lk21asia): player muvipro AJAX -> vidara.to -> m3u8
         if (/-season-\d+-episode-\d+(?:-\d{4})?$/i.test(slug)) {
             try {
-                let ep = await episodeHls(slug);
+                let ep = await raceMs(episodeHls(slug), earlyLeft());
                 // TIDAK ada fallback ke episode berikutnya (fix Muse 3 Des, review
                 // Hermes): fallback diam-diam bikin player nampilin judul episode
                 // salah (E1 -> E2, E4 -> E5, terbukti live). Episode tanpa player
@@ -749,7 +778,7 @@ async function resolveMoviePlayInner(slug, opts) {
         // Film lk21asia (tema muvipro): halaman film -> admin-ajax -> vidara -> m3u8.
         // Resolver utama film saat ini (halaman film tidak punya iframe#main-player).
         try {
-            const mv = await movieMuvipro(slug, { html: stubHtml });
+            const mv = await raceMs(movieMuvipro(slug, { html: stubHtml }), earlyLeft());
             if (mv && mv.file) {
                 warmPlayCache(mv.file); // head start: panaskan segmen sebelum player minta
                 return { code: 200, body: { status: true, title: mv.title || slug, poster: mv.poster || null, hls: hlsUrl(mv.file), direct: mv.file } };
@@ -763,11 +792,47 @@ async function resolveMoviePlayInner(slug, opts) {
         // allowDynamicHost supaya /hls?u=... tidak 403 saat player (HP)
         // memintanya.
         try {
-            const zf = await zonafilmStream(cleanTitle("", slug), { timeoutMs: 20000, slug: slug });
+            // Cap zonafilm (6 Des 2026): timeout 20 dtk bisa menghabiskan
+            // sisa sebelum juraganfilm/bandar kebagian — batasi ke sisa
+            // deadline dikurangi cadangan rantai akhir (10 dtk), lantai
+            // 3 dtk supaya tetap sempat 1x percobaan cepat (probe VM:
+            // zonafilm null dalam 1,7 dtk). Race 30 dtk di route tetap
+            // jadi batas akhir bila ada yang lolos.
+            const zfTimeoutMs = Math.min(20000, Math.max(3000, playDeadlineAt - Date.now() - PLAY_LATE_RESERVE_MS));
+            const zf = await zonafilmStream(cleanTitle("", slug), { timeoutMs: zfTimeoutMs, slug: slug });
             if (zf && zf.file) {
                 if (isGdframeBadFile(zf.file)) throw new Error("zonafilm file salah isi (denylist)");
                 allowDynamicHost(zf.file);
                 return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(zf.file), direct: zf.file, kind: zf.kind || streamKind(zf.file), provider: "zonafilm-" + (zf.provider || (zf.kind === "mp4" ? "gdriveplayer" : "vidhide")) } };
+            }
+        } catch (e) { /* lanjut ke jalur berikut */ }
+        // Resolver bandar (04 Des 2026, prototype): bandarlayarkaca21.com
+        // -> window.WS -> embed byse -> HLS SprintCDN (owphbf24, host yang
+        // sama dengan stream layarkaca21.city). SETELAH zonafilmStream
+        // (judul yang zonafilm bisa layani tidak boleh melambat) dan
+        // SEBELUM rantai lk21asia/layarkaca21 yang lambat. CATATAN POSISI:
+        // bila patch juraganfilm mendarat lebih dulu, langkah yang
+        // dimaksud adalah SETELAH juraganfilm (urutan akhir: zonafilm ->
+        // bandar -> juraganfilm -> lk21asia) — patch ini ditulis terhadap
+        // b860bdf yang BELUM berisi langkah juraganfilm, jadi komentar ini
+        // yang menandai tempatnya; rebase diperlukan bila juraganfilm
+        // sudah masuk (lihat NOTES §7 — potensi konflik dengan patch A+B
+        // yang juga menyentuh area resolve ini). Budget: sisa deadline
+        // /play dikurangi cadangan 2 dtk, maks 12 dtk; kurang dari 3 dtk
+        // sisa -> lewati langsung (jangan mulai yang tak bisa selesai).
+        // HLS DI-warmPlayCache seperti zonafilm/byse (master owphbf24
+        // sudah dipetakan Referer-nya ke layarkaca21.city di warmPlayCache
+        // + /hls — terbukti probe 3: master 200 dengan Referer itu;
+        // TIDAK ada perubahan /hls di patch ini). kind "hls" eksplisit;
+        // provider "bandar" supaya cache-hit tidak tertukar.
+        try {
+            const _bdRemain = (opts && opts.deadlineAt ? opts.deadlineAt - Date.now() : 12000) - 2000;
+            if (_bdRemain >= 3000) {
+                const bd = await bandarResolve(slug, { timeoutMs: Math.min(12000, _bdRemain), deadlineAt: opts && opts.deadlineAt });
+                if (bd && bd.hls) {
+                    warmPlayCache(bd.hls);
+                    return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(bd.hls), direct: bd.hls, kind: "hls", provider: "bandar", filmUrl: bd.filmUrl, embedUrl: bd.embedUrl } };
+                }
             }
         } catch (e) { /* lanjut ke jalur berikut */ }
         // Resolver juraganfilm (04 Des 2026, prototype): sumber ke-5 untuk
@@ -792,35 +857,6 @@ async function resolveMoviePlayInner(slug, opts) {
                 if (jg && jg.file) {
                     registerJuraganReferer(jg.file, jg.embedUrl);
                     return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(jg.file), direct: jg.file, kind: "mp4", provider: "juraganfilm", embedUrl: jg.embedUrl } };
-                }
-            }
-        } catch (e) { /* lanjut ke jalur berikut */ }
-        // Resolver bandar (04 Des 2026, prototype): bandarlayarkaca21.com
-        // -> window.WS -> embed byse -> HLS SprintCDN (owphbf24, host yang
-        // sama dengan stream layarkaca21.city). SETELAH zonafilmStream
-        // (judul yang zonafilm bisa layani tidak boleh melambat) dan
-        // SEBELUM rantai lk21asia/layarkaca21 yang lambat. CATATAN POSISI:
-        // bila patch juraganfilm mendarat lebih dulu, langkah yang
-        // dimaksud adalah SETELAH juraganfilm (urutan akhir: zonafilm ->
-        // juraganfilm -> bandar -> lk21asia) — patch ini ditulis terhadap
-        // b860bdf yang BELUM berisi langkah juraganfilm, jadi komentar ini
-        // yang menandai tempatnya; rebase diperlukan bila juraganfilm
-        // sudah masuk (lihat NOTES §7 — potensi konflik dengan patch A+B
-        // yang juga menyentuh area resolve ini). Budget: sisa deadline
-        // /play dikurangi cadangan 2 dtk, maks 12 dtk; kurang dari 3 dtk
-        // sisa -> lewati langsung (jangan mulai yang tak bisa selesai).
-        // HLS DI-warmPlayCache seperti zonafilm/byse (master owphbf24
-        // sudah dipetakan Referer-nya ke layarkaca21.city di warmPlayCache
-        // + /hls — terbukti probe 3: master 200 dengan Referer itu;
-        // TIDAK ada perubahan /hls di patch ini). kind "hls" eksplisit;
-        // provider "bandar" supaya cache-hit tidak tertukar.
-        try {
-            const _bdRemain = (opts && opts.deadlineAt ? opts.deadlineAt - Date.now() : 12000) - 2000;
-            if (_bdRemain >= 3000) {
-                const bd = await bandarResolve(slug, { timeoutMs: Math.min(12000, _bdRemain), deadlineAt: opts && opts.deadlineAt });
-                if (bd && bd.hls) {
-                    warmPlayCache(bd.hls);
-                    return { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(bd.hls), direct: bd.hls, kind: "hls", provider: "bandar", filmUrl: bd.filmUrl, embedUrl: bd.embedUrl } };
                 }
             }
         } catch (e) { /* lanjut ke jalur berikut */ }
@@ -1031,6 +1067,18 @@ function withTimeout(promise, ms) {
     const timeout = new Promise((resolve) => {
         t = setTimeout(() => resolve({ code: 408, body: { status: false, message: "timeout" } }), ms);
     });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
+}
+// Race janji dengan batas ms; null kalau habis waktu (bukan {code:408})
+// supaya pemanggil `if (x && x.file)` langsung lanjut ke resolver berikut.
+// Janji yang kalah tetap jalan di background (pola yang sama dengan race
+// title 3 dtk di resolveMoviePlayInner + withTimeout di atas). Dipakai
+// soft-budget fase awal /play (6 Des 2026). Function declaration = hoisted,
+// jadi bisa dipanggil dari resolveMoviePlayInner yang didefinisikan di atas.
+function raceMs(promise, ms) {
+    if (!(ms > 0)) return Promise.resolve(null);
+    let t;
+    const timeout = new Promise((resolve) => { t = setTimeout(() => resolve(null), ms); });
     return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
 }
 async function resolveMoviePlay(slug, opts) {
