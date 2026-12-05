@@ -1,8 +1,15 @@
-const cheerio = require("cheerio");
-const { ambil } = require("../fetcher");
+const { fetchSeriesHtml } = require("./fallback");
 require("dotenv").config();
 
 /* getEpisode (detail series) — sumber lk21asia.com (tema GMR/muvipro).
+   UPDATE 05 Des 2026: lk21asia 522 sejak 22:19 WIB 4 Des — detail kini
+   mengikuti rantai fallback yang sama dengan listing series
+   (LK21_BASE_SERIES -> _2 (.fit) -> _3 (indoxxidlix) -> _4 bila di-set).
+   Halaman 'tidak ditemukan' di satu base = coba base berikut (slug bisa
+   ada di katalog mirror tapi tidak di primer); kalau semua base bilang
+   tidak ditemukan, error 'Series tidak ditemukan' tetap dilempar.
+   DETAIL/LISTING SAJA — resolusi /play episode (stream.js, sharerHls,
+   episodeHls) TIDAK diubah patch ini.
    Halaman show: /tv/<slug>/ — judul h1.entry-title, poster og:image,
    meta di baris .gmr-moviedata (Genre/Tahun/Negara/Rilis/Jumlah Episode/
    Direksi/Pemain/Tanggal Terakhir Mengudara), daftar episode di
@@ -13,13 +20,15 @@ require("dotenv").config();
    /series/:slug/stream tidak berubah. */
 async function getEpisode(idSeries) {
     try {
-        const url = `${process.env.LK21_BASE_SERIES}tv/${idSeries}/`;
-        const response = await ambil(url);
-        const $ = cheerio.load(response.data);
-        const titleTag = ($("title").text() || "");
-        if (/tidak ditemukan|not found/i.test(titleTag)) {
-            throw new Error("Series tidak ditemukan: " + idSeries);
-        }
+        const { $ } = await fetchSeriesHtml(
+            (base) => `${base}tv/${idSeries}/`,
+            ($, base) => {
+                const titleTag = ($("title").text() || "");
+                if (/tidak ditemukan|not found/i.test(titleTag)) {
+                    throw new Error("Series tidak ditemukan: " + idSeries);
+                }
+            }
+        );
         const title = $("h1.entry-title").first().text().trim()
             || $("h1").first().text().trim() || "N/A";
         const image = $("meta[property=\"og:image\"]").attr("content")
@@ -29,9 +38,7 @@ async function getEpisode(idSeries) {
             const rtxt = $(".gmr-rating-item").first().text().trim();
             const rm = rtxt.match(/[\d.]+/);
             if (rm) rating = rm[0];
-        }
-
-        const info = {};
+        }        const info = {};
         $(".gmr-moviedata").each((i, el) => {
             const label = $(el).find("strong").first().text().trim().replace(/:$/, "");
             if (!label) return;
@@ -73,9 +80,7 @@ async function getEpisode(idSeries) {
         if (synopsis === "N/A") {
             const og = $("meta[property=\"og:description\"]").attr("content") || "";
             synopsis = og.replace(/^nonton\s+/i, "").replace(/\s*subtitle indonesia.*$/i, "").trim() || "N/A";
-        }
-
-        const episodes = [];
+        }        const episodes = [];
         const seen = new Set();
         const pola = /-season-(\d+)-episode-(\d+)(?:-(\d{4}))?$/i;
         $("a[href*=\"/eps/\"]").each((i, el) => {

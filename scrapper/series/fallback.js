@@ -8,9 +8,17 @@
    LK21_BASE_SERIES_3 (indoxxidlix.com). Base yang terakhir berhasil
    diingat 60 dtk supaya halaman 2-3 + request berikut tidak mengulang
    penalti timeout primer yang mati (~12 dtk per percobaan ambil()).
-   LISTING SAJA — detail/play series tetap base primer (belum terverifikasi
-   via .fit); jangan ubah nilai LK21_BASE_SERIES. Tanpa env _2/_3, perilaku
-   sama seperti sekarang (satu base). */
+   UPDATE 05 Des 2026 (patch detail+filter): helper yang sama kini dipakai
+   detail series (scrapper/series/details.js) + daftar filter
+   (genres.js, country.js, years.js) lewat fetchSeriesHtml() — detail dan
+   filter yang tadinya single-base kini mengikuti rantai yang sama.
+   Yang tetap base primer: /play episode (stream.js, sharerHls,
+   episodeHls) — belum terverifikasi via mirror. Jangan ubah nilai
+   LK21_BASE_SERIES. Tanpa env _2/_3, perilaku sama seperti sekarang
+   (satu base).
+   Rantai boleh dibaca sampai LK21_BASE_SERIES_4 bila di-set (opsional,
+   cadangan GMR lain) — tv12/tv13 TIDAK cocok jadi _4 (tema A/Muvipro,
+   bukan GMR; lihat NOTES patch detail). */
 require("dotenv").config();
 const cheerio = require("cheerio");
 const { ambil } = require("../fetcher");
@@ -21,14 +29,19 @@ let stickyBase = null;
 let stickyTs = 0;
 
 function seriesBases() {
-    const bases = [process.env.LK21_BASE_SERIES, process.env.LK21_BASE_SERIES_2, process.env.LK21_BASE_SERIES_3].filter(Boolean);
+    const bases = [process.env.LK21_BASE_SERIES, process.env.LK21_BASE_SERIES_2, process.env.LK21_BASE_SERIES_3, process.env.LK21_BASE_SERIES_4].filter(Boolean);
     return [...new Set(bases.map((b) => (b.endsWith("/") ? b : b + "/")))];
-}
-
-/* Satu halaman listing dari base pertama yang berhasil (berurutan).
-   urlForBase: (base) => URL listing untuk base itu. Semua gagal -> throw
-   error terakhir (route mengubahnya jadi 500 seperti sekarang). */
-async function fetchSeriesPage(urlForBase) {
+}/* Satu halaman HTML (cheerio) dari base pertama yang lolos (berurutan).
+   urlForBase: (base) => URL halaman untuk base itu.
+   validate: opsional ($, base) => void; boleh throw Error bermakna bila
+   halaman tidak boleh dipakai (mis. judul 'tidak ditemukan' di detail,
+   atau daftar link kosong di homepage filter). Throw itu ditangkap
+   per-base dan dicoba base berikut; kalau semua base gagal, error
+   TERAKHIR dilempar (route mengubahnya jadi 500 seperti sekarang), jadi
+   pesan 'tidak ditemukan' tetap keluar bila slug memang tidak ada di
+   semua base. Mengembalikan { $, base } — base adalah yang melayani,
+   dipakai pemanggil untuk resolve link relatif. */
+async function fetchSeriesHtml(urlForBase, validate) {
     const bases = seriesBases();
     const ordered = [];
     if (stickyBase && Date.now() - stickyTs < STICKY_TTL_MS && bases.includes(stickyBase)) ordered.push(stickyBase);
@@ -38,13 +51,22 @@ async function fetchSeriesPage(urlForBase) {
         try {
             const resp = await ambil(urlForBase(base));
             const $ = cheerio.load(resp.data);
+            if (validate) validate($, base);
             stickyBase = base;
             stickyTs = Date.now();
-            return parseListing($);
+            return { $, base };
         } catch (e) { lastErr = e; }
     }
     stickyBase = null;
     throw lastErr || new Error("Semua base series gagal");
 }
 
-module.exports = { seriesBases, fetchSeriesPage };
+/* Satu halaman listing dari base pertama yang berhasil (berurutan).
+   urlForBase: (base) => URL listing untuk base itu. Semua gagal -> throw
+   error terakhir (route mengubahnya jadi 500 seperti sekarang). */
+async function fetchSeriesPage(urlForBase) {
+    const { $ } = await fetchSeriesHtml(urlForBase);
+    return parseListing($);
+}
+
+module.exports = { seriesBases, fetchSeriesPage, fetchSeriesHtml };
