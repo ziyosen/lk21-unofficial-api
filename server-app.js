@@ -421,6 +421,26 @@ function playNegSet(slug) {
     playNegCache.set(slug, Date.now());
 }
 
+// Negative cache KEDUA khusus 404-timeout (5 Des 2026, patch Muse): 404 yang
+// muncul karena race 30 dtk kehabisan waktu (bukan "tidak ada player") tidak
+// masuk blacklist 6 jam — timeout bukan bukti mati permanen. TTL 20 mnt saja:
+// klik ulang judul yang timeout jadi <1 dtk + flag cached_negative:true,
+// dan setelah TTL habis resolve penuh dicoba lagi (tidak terkunci selamanya).
+// Positive cache 200 dicek DULU di handler; ?fresh=1 bypass semuanya.
+const PLAY_NEG_TIMEOUT_TTL_MS = 20 * 60 * 1000;
+const PLAY_NEG_TIMEOUT_MAX = 2000;
+const playNegTimeoutCache = new Map(); // slug -> ts
+function playNegTimeoutGet(slug) {
+    const ts = playNegTimeoutCache.get(slug);
+    if (!ts) return false;
+    if (Date.now() - ts > PLAY_NEG_TIMEOUT_TTL_MS) { playNegTimeoutCache.delete(slug); return false; }
+    return true;
+}
+function playNegTimeoutSet(slug) {
+    if (playNegTimeoutCache.size >= PLAY_NEG_TIMEOUT_MAX) { const k = playNegTimeoutCache.keys().next().value; playNegTimeoutCache.delete(k); }
+    playNegTimeoutCache.set(slug, Date.now());
+}
+
 /* Fallback series: slug yang ternyata serial TV (bukan film) — katalog
    mencampur keduanya. Ambil episode pertama via getEpisode lalu resolve
    stream-nya seperti /series/:slug/stream. Kembalikan null kalau bukan
@@ -922,7 +942,12 @@ app.get("/movies/:slug/play", async (req, res) => {
         }
         // Blacklist stream-kosong (usulan Muse): 404 cepat tanpa resolve ulang.
         if (playNegGet(slug)) {
-            return res.status(404).json({ status: false, message: "Player tidak ditemukan (blacklisted, coba ?fresh=1)" });
+            return res.status(404).json({ status: false, message: "Player tidak ditemukan (blacklisted, coba ?fresh=1)", cached_negative: true });
+        }
+        // Negative cache 404-timeout (patch Muse 5 Des): timeout 30 dtk bukan
+        // bukti mati permanen — di-cache hanya 20 mnt, klik ulang jadi instan.
+        if (playNegTimeoutGet(slug)) {
+            return res.status(404).json({ status: false, message: "Player tidak ditemukan (timeout, coba lagi nanti atau ?fresh=1)", cached_negative: true });
         }
     }
     // Semaphore /play (3 Des 2026, patch Muse): resolve dingin antre FIFO.
@@ -951,6 +976,7 @@ app.get("/movies/:slug/play", async (req, res) => {
     // 404 karena race 30 dtk kehabisan waktu (bukan "tidak ada player")
     // 500/502 transient tidak di-blacklist (bisa pulih sendiri).
     const timedOut = Date.now() - t0 >= PLAY_DEADLINE_MS - 100;
+    if (out.code === 404 && timedOut) playNegTimeoutSet(slug);
     if (out.code === 404 && !timedOut) playNegSet(slug);
     if (!timedOut) playCacheSet(slug, out);
     return res.status(out.code).json(out.body);
