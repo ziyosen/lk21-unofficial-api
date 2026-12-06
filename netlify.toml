@@ -30,3 +30,7 @@
   from = "/hls"
   to = "/.netlify/functions/api/hls"
   status = 200
+[[redirects]]
+  from = "/img"
+  to = "/.netlify/functions/api/img"
+  status = 200
