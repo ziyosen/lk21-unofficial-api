@@ -531,8 +531,8 @@ async function seriesFallbackPlay(slug) {
         if (!detail) {
             // Kandidat 2: slug dengan tahun (untuk judul yang hanya ada bentuk bertahun).
             const m = slug.match(/-(\d{4})$/);
-            if (m) {
-                const withYear = seriesSlug + m[1];
+            if (m && isEpisodeSlug) { // gate: hanya slug episode; slug film/series murni sudah memakai bentuk tahunnya sendiri
+                const withYear = seriesSlug + "-" + m[1];
                 console.log("[seriesFallbackPlay] tanpa tahun gagal, coba: " + withYear);
                 detail = await getEpisode(withYear);
             }
