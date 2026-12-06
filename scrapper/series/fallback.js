@@ -55,8 +55,17 @@ async function fetchSeriesHtml(urlForBase, validate) {
     const attempt = alive.length ? alive : ordered;
     let lastErr = null;
     for (const base of attempt) {
+        let resp;
         try {
-            const resp = await ambil(urlForBase(base));
+            resp = await ambil(urlForBase(base));
+        } catch (e) {
+            lastErr = e;
+            // 404 dari ambil = vonis konten (halaman memang tak ada), base SEHAT —
+            // jangan tandai mati. Error lain dari ambil (network/timeout) = base mati 10 mnt.
+            if (e.status !== 404) deadUntil.set(base, Date.now() + BASE_DEAD_MS);
+            continue;
+        }
+        try {
             const $ = cheerio.load(resp.data);
             if (validate) validate($, base);
             stickyBase = base;
@@ -64,9 +73,9 @@ async function fetchSeriesHtml(urlForBase, validate) {
             deadUntil.delete(base);
             return { $, base };
         } catch (e) {
+            // Throw dari validate() (mis. 'Daftar tahun/genre/negara kosong')
+            // TIDAK pernah menandai base mati — hanya coba base berikut.
             lastErr = e;
-            const contentVerdict = e.status === 404 || /tidak ditemukan|not found/i.test(e.message || "");
-            if (!contentVerdict) deadUntil.set(base, Date.now() + BASE_DEAD_MS);
         }
     }
     throw lastErr || new Error("Semua base series gagal");
