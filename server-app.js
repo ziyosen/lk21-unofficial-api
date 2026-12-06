@@ -1667,6 +1667,10 @@ app.get("/movies/:slug/stream", async (req, res) => {
     try {
         const scHit = streamCacheGet(req.params.slug);
         if (scHit) return res.json(scHit);
+        const negStream = negGet("stream:" + req.params.slug, req.query.fresh);
+        if (negStream) {
+            return res.status(negStream.status).json({ status: false, developers: Developers, message: negStream.message, cached_negative: true });
+        }
         let stream = null;
         let vidaraErr = null;
         try {
@@ -1718,6 +1722,7 @@ app.get("/movies/:slug/stream", async (req, res) => {
                         }});
                     }
                 } catch (_) {}
+                negPut("stream:" + req.params.slug, 404, "Movie not found (vidara: " + (vidaraErr || (stream ? "stream kosong" : "kosong")) + " | gdframe: " + e.message + ")");
                 return res.status(404).json({ status: false, developers: Developers, message: "Movie not found (vidara: " + (vidaraErr || (stream ? "stream kosong" : "kosong") ) + " | gdframe: " + e.message + ")" });
             }
         }
@@ -2092,6 +2097,23 @@ app.get("/series/:slug/stream", async (req, res) => {
     }
 });
 
+/* Negative cache 15 mnt (patch Muse 7 Des, review Hermes LOLOS): vonis
+   404/500 di jalur detail series & stream film dibayar sekali lalu instan
+   15 mnt — pola sama dengan playNegTimeoutCache di /play (20 mnt).
+   ?fresh=1 melewati neg cache untuk cek manual. Cap 2000 entri (FIFO). */
+function negPut(key, status, message) {
+    if (!global.__zonaSeriesNeg) global.__zonaSeriesNeg = new Map();
+    if (global.__zonaSeriesNeg.size > 2000) global.__zonaSeriesNeg.delete(global.__zonaSeriesNeg.keys().next().value);
+    global.__zonaSeriesNeg.set(key, { ts: Date.now(), status, message });
+}
+function negGet(key, fresh) {
+    if (!global.__zonaSeriesNeg || fresh) return null;
+    const neg = global.__zonaSeriesNeg.get(key);
+    if (!neg) return null;
+    if (Date.now() - neg.ts > 15 * 60 * 1000) { global.__zonaSeriesNeg.delete(key); return null; }
+    return neg;
+}
+
 app.get("/series/:slug/", async (req, res) => {
     try {
         /* Cache TTL 30 menit per slug — jangan fetch ulang ke sumber
@@ -2101,13 +2123,19 @@ app.get("/series/:slug/", async (req, res) => {
         if (cached && Date.now() - cached.ts < 30 * 60 * 1000) {
             return res.json({ status: true, developers: Developers, result: cached.data, cached: true });
         }
+        const neg = negGet(req.params.slug, req.query.fresh);
+        if (neg) {
+            return res.status(neg.status).json({ status: false, developers: Developers, message: neg.message, cached_negative: true });
+        }
         const detail = await getEpisode(req.params.slug);
         if (!detail) {
+            negPut(req.params.slug, 404, "Series not found");
             return res.status(404).json({ status: false, developers: Developers, message: "Series not found" });
         }
         global.__zonaSeriesCache.set(req.params.slug, { ts: Date.now(), data: detail });
         res.json({ status: true, developers: Developers, result: detail });
     } catch (err) {
+        negPut(req.params.slug, 500, err.message);
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
 });

@@ -24,7 +24,9 @@ const cheerio = require("cheerio");
 const { ambil } = require("../fetcher");
 const { parseListing } = require("../listing");
 
-const STICKY_TTL_MS = 60000;
+const STICKY_TTL_MS = 600000; // 10 mnt (patch Muse 7 Des: sebelumnya 60 dtk)
+const BASE_DEAD_MS = 10 * 60 * 1000;
+const deadUntil = new Map(); // base -> timestamp boleh dicoba lagi
 let stickyBase = null;
 let stickyTs = 0;
 
@@ -46,18 +48,27 @@ async function fetchSeriesHtml(urlForBase, validate) {
     const ordered = [];
     if (stickyBase && Date.now() - stickyTs < STICKY_TTL_MS && bases.includes(stickyBase)) ordered.push(stickyBase);
     for (const b of bases) if (!ordered.includes(b)) ordered.push(b);
+    // Circuit breaker per-base (patch Muse 7 Des): base yang gagal network/
+    // timeout di-skip 10 mnt. Verdict konten (404 / 'tidak ditemukan') TIDAK
+    // menandai base mati — slug memang tidak ada di base itu, bukan base rusak.
+    const alive = ordered.filter((b) => (deadUntil.get(b) || 0) <= Date.now());
+    const attempt = alive.length ? alive : ordered;
     let lastErr = null;
-    for (const base of ordered) {
+    for (const base of attempt) {
         try {
             const resp = await ambil(urlForBase(base));
             const $ = cheerio.load(resp.data);
             if (validate) validate($, base);
             stickyBase = base;
             stickyTs = Date.now();
+            deadUntil.delete(base);
             return { $, base };
-        } catch (e) { lastErr = e; }
+        } catch (e) {
+            lastErr = e;
+            const contentVerdict = e.status === 404 || /tidak ditemukan|not found/i.test(e.message || "");
+            if (!contentVerdict) deadUntil.set(base, Date.now() + BASE_DEAD_MS);
+        }
     }
-    stickyBase = null;
     throw lastErr || new Error("Semua base series gagal");
 }
 
