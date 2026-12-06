@@ -1224,6 +1224,29 @@ app.get("/movies/:slug/play", async (req, res) => {
     // deadline efektif: series 45 dtk, film 30 dtk (dipakai untuk timedOut
     // juga, supaya series yang 404 di 35-45 dtk tidak salah masuk
     // negative-timeout cache 20 mnt — harus blacklist 6 jam)
+    // Fallback byse via jalur /stream (7 Des, temuan Muse + verifikasi
+    // Hermes: /play 404 padahal /stream resolve embed byse yang SAMA jadi
+    // HLS valid — akar masalah: rantai /play kehabisan budget sebelum
+    // sempat fetch halaman base & melihat embed byse, bukan embed hilang).
+    // Kalau resolve gagal juga, jatuh ke perilaku lama (cache negative).
+    if (out.code === 404) {
+        try {
+            const stream = await withTimeout(streamMovies(slug), 10000);
+            const byseItem = stream && stream.stream && stream.stream.find((s) => s && s.href &&
+                (/(bysesayeveum\.com|n1mwq\.org)\/e\//.test(s.href) || /^https?:\/\/byselapuix\.com\/d\//.test(s.href)));
+            if (byseItem) {
+                const byseHref = byseItem.href.replace(/^https?:\/\/byselapuix\.com\/d\//, "https://byselapuix.com/e/");
+                const parent = (process.env.LK21_BASE_MOVIE_2 || process.env.LK21_BASE_MOVIE || "") + slug;
+                const byse = await byseResolve(byseHref, parent);
+                if (byse && byse.hls) {
+                    warmPlayCache(byse.hls);
+                    const ok = { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(byse.hls), direct: byse.hls, provider: "byse" } };
+                    playCacheSet(slug, ok);
+                    return res.status(200).json(ok.body);
+                }
+            }
+        } catch (e) { /* fallback gagal — lanjut perilaku lama di bawah */ }
+    }
     const effDeadlineMs = isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS;
     const timedOut = Date.now() - t0 >= effDeadlineMs - 100;
     if (out.code === 404 && timedOut) playNegTimeoutSet(slug);
