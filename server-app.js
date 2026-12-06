@@ -519,8 +519,11 @@ async function seriesFallbackPlay(slug) {
         const EP_PAT_SHORT = /-episode-\d+(?:-\d{4})?$/i;
         let seriesSlug = slug;
         let isEpisodeSlug = false;
-        if (EP_PAT.test(slug)) { seriesSlug = slug.replace(EP_PAT, ""); isEpisodeSlug = true; }
-        else if (EP_PAT_SHORT.test(slug)) { seriesSlug = slug.replace(EP_PAT_SHORT, ""); isEpisodeSlug = true; }
+        // Perbaikan Muse 6 Des (review Hermes): pakai "$1" agar tahun
+        // dipertahankan — just-makeup-season-2-episode-1-2024 -> just-makeup-2024
+        // (slug series membawa tahun), bukan just-makeup.
+        if (EP_PAT.test(slug)) { seriesSlug = slug.replace(/-season-\d+-episode-\d+(-\d{4})?$/i, "$1"); isEpisodeSlug = true; }
+        else if (EP_PAT_SHORT.test(slug)) { seriesSlug = slug.replace(/-episode-\d+(-\d{4})?$/i, "$1"); isEpisodeSlug = true; }
         if (!seriesSlug) return null; // slug cuma suffix episode, bukan series
         if (isEpisodeSlug) console.log("[seriesFallbackPlay] slug episode -> series: " + slug + " -> " + seriesSlug);
         const detail = await getEpisode(seriesSlug);
