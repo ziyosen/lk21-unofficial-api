@@ -1028,6 +1028,7 @@ async function resolveMoviePlayInner(slug, opts) {
                    404 sia-sia makan budget). Buang suffix season/episode dulu. */
                 const bare = slug.slice(0, -5)
                     .replace(/-season-\d+-episode-\d+$/i, "")
+                    .replace(/-episode-\d+$/i, "") // kasus episode-only: xxx-episode-3-2026
                     .replace(/-season-\d+$/i, "");
                 const epSlug = `${bare}-season-1-episode-1-${ym[1]}`;
                 try {
@@ -1196,10 +1197,16 @@ app.get("/movies/:slug/play", async (req, res) => {
             // gagal cepat (<8 dtk) untuk series, dan race Promise.race akan
             // memakai hasil pertama yang sukses.
             (async () => {
-                if (!isSeriesSlug) return null;
+                // film: jangan pernah menang race (resolve dengan promise yang
+                // tak pernah settle, bukan null — null akan menang Promise.race
+                // dan membuat `out` null → out.code TypeError → 500)
+                if (!isSeriesSlug) return new Promise(() => {});
                 await new Promise((r) => setTimeout(r, 8000)); // beri resolver embed utama jalan dulu
                 const sf = await seriesFallbackPlay(slug);
-                return sf || undefined; // undefined = tidak menang race, biarkan jalur lain
+                // fallback gagal: diam (promise tak pernah settle) — biarkan
+                // resolver utama / timer deadline yang menang, bukan undefined
+                if (!sf) return new Promise(() => {});
+                return sf;
             })(),
             new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS))
         ]));
@@ -1214,7 +1221,11 @@ app.get("/movies/:slug/play", async (req, res) => {
     }
     // 404 karena race 30 dtk kehabisan waktu (bukan "tidak ada player")
     // 500/502 transient tidak di-blacklist (bisa pulih sendiri).
-    const timedOut = Date.now() - t0 >= PLAY_DEADLINE_MS - 100;
+    // deadline efektif: series 45 dtk, film 30 dtk (dipakai untuk timedOut
+    // juga, supaya series yang 404 di 35-45 dtk tidak salah masuk
+    // negative-timeout cache 20 mnt — harus blacklist 6 jam)
+    const effDeadlineMs = isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS;
+    const timedOut = Date.now() - t0 >= effDeadlineMs - 100;
     if (out.code === 404 && timedOut) playNegTimeoutSet(slug);
     if (out.code === 404 && !timedOut) playNegSet(slug);
     if (!timedOut) playCacheSet(slug, out);
