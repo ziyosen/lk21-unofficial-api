@@ -503,19 +503,45 @@ function playNegTimeoutSet(slug) {
 /* Fallback series: slug yang ternyata serial TV (bukan film) — katalog
    mencampur keduanya. Ambil episode pertama via getEpisode lalu resolve
    stream-nya seperti /series/:slug/stream. Kembalikan null kalau bukan
-   serial / episodenya tidak bisa diputar. */
+   serial / episodenya tidak bisa diputar.
+   UPDATE 06 Des 2026 (patch Muse, review Hermes diminta): slug EPISODE
+   (…-season-N-episode-M[-YYYY] atau …-episode-M[-YYYY]) tidak punya
+   halaman /tv/ sendiri — getEpisode(slug) langsung gagal sebelum sempat
+   mencoba sharerHls/episodeHls (bukti: 6/6 E1 404, ~30 dtk = deadline
+   rantai biasa). Kupas suffix episode jadi slug series, lalu: (1) coba
+   episode yang diminta itu sendiri dulu, (2) kalau gagal, coba sampai
+   3 episode pertama series seperti sebelumnya. */
 async function seriesFallbackPlay(slug) {
     try {
-        const detail = await getEpisode(slug);
+        // Kupas suffix episode -> slug series. Pola nyata dari getEpisode
+        // (details.js): <series>-season-N-episode-M-YYYY.
+        const EP_PAT = /-season-\d+-episode-\d+(?:-\d{4})?$/i;
+        const EP_PAT_SHORT = /-episode-\d+(?:-\d{4})?$/i;
+        let seriesSlug = slug;
+        let isEpisodeSlug = false;
+        if (EP_PAT.test(slug)) { seriesSlug = slug.replace(EP_PAT, ""); isEpisodeSlug = true; }
+        else if (EP_PAT_SHORT.test(slug)) { seriesSlug = slug.replace(EP_PAT_SHORT, ""); isEpisodeSlug = true; }
+        if (!seriesSlug) return null; // slug cuma suffix episode, bukan series
+        if (isEpisodeSlug) console.log("[seriesFallbackPlay] slug episode -> series: " + slug + " -> " + seriesSlug);
+        const detail = await getEpisode(seriesSlug);
         if (!detail) return null;
         const eps = [];
         for (const list of Object.values(detail.episodes_by_season || {})) {
             for (const e of list) eps.push(e);
         }
         if (!eps.length) return null;
-        // Episode 1 kadang mati (mis. streamix down) padahal episode berikut
-        // hidup — coba sampai 3 episode pertama, pakai yang pertama berhasil.
+        // Episode yang diminta duluan (kalau slug asal memang episode):
+        // user klik episode itu, jadi itu yang paling relevan — baru lalu
+        // 3 episode pertama sebagai cadangan (dedupe kalau sudah termasuk).
+        const tryOrder = [];
+        if (isEpisodeSlug) tryOrder.push({ label: slug, judul: null });
         for (const epItem of eps.slice(0, 3)) {
+            const lbl = epItem.label || epItem.slug;
+            if (lbl && !tryOrder.some((t) => t.label === lbl)) tryOrder.push(epItem);
+        }
+        // Episode 1 kadang mati (mis. streamix down) padahal episode berikut
+        // hidup — coba urutan di atas, pakai yang pertama berhasil.
+        for (const epItem of tryOrder) {
             const epSlug = epItem.label || epItem.slug;
             if (!epSlug) continue;
             let ep = null;
