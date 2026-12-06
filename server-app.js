@@ -1219,36 +1219,51 @@ app.get("/movies/:slug/play", async (req, res) => {
         }
         throw e;
     }
-    // 404 karena race 30 dtk kehabisan waktu (bukan "tidak ada player")
-    // 500/502 transient tidak di-blacklist (bisa pulih sendiri).
-    // deadline efektif: series 45 dtk, film 30 dtk (dipakai untuk timedOut
-    // juga, supaya series yang 404 di 35-45 dtk tidak salah masuk
-    // negative-timeout cache 20 mnt — harus blacklist 6 jam)
+    const effDeadlineMs = isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS;
+    const timedOut = Date.now() - t0 >= effDeadlineMs - 100;
     // Fallback byse via jalur /stream (7 Des, temuan Muse + verifikasi
     // Hermes: /play 404 padahal /stream resolve embed byse yang SAMA jadi
     // HLS valid — akar masalah: rantai /play kehabisan budget sebelum
     // sempat fetch halaman base & melihat embed byse, bukan embed hilang).
+    // Revisi live (temuan Muse 7 Des, /play masih 404 setelah deploy):
+    // (a) fallback streamMovies() scrape LIVE ~12-33 dtk dingin dan kena
+    //     withTimeout 10000 — sekarang pakai hasil /stream ter-cache dulu;
+    // (b) verifikasi HLS byse dari egress VM bisa diblokir CDN — kalau
+    //     hls_final byse sudah terverifikasi di /stream, pakai langsung.
     // Kalau resolve gagal juga, jatuh ke perilaku lama (cache negative).
     if (out.code === 404) {
         try {
-            const stream = await withTimeout(streamMovies(slug), 10000);
+            const scHit = streamCacheGet(slug);
+            const scRes = scHit && scHit.result;
+            if (scRes && scRes.hls_final) {
+                warmPlayCache(scRes.hls_final);
+                const ok = { code: 200, body: { status: true, title: scRes.title || slug, poster: scRes.poster || null, hls: hlsUrl(scRes.hls_final), direct: scRes.hls_final, provider: scRes.provider || "byse" } };
+                playCacheSet(slug, ok);
+                return res.status(200).json(ok.body);
+            }
+            const stream = (scRes && scRes.stream && scRes.stream.length) ? scRes : await withTimeout(streamMovies(slug), 10000);
             const byseItem = stream && stream.stream && stream.stream.find((s) => s && s.href &&
                 (/(bysesayeveum\.com|n1mwq\.org)\/e\//.test(s.href) || /^https?:\/\/byselapuix\.com\/d\//.test(s.href)));
             if (byseItem) {
                 const byseHref = byseItem.href.replace(/^https?:\/\/byselapuix\.com\/d\//, "https://byselapuix.com/e/");
                 const parent = (process.env.LK21_BASE_MOVIE_2 || process.env.LK21_BASE_MOVIE || "") + slug;
-                const byse = await byseResolve(byseHref, parent);
+                // deadlineAt: PoW byse dingin dibatasi — jangan sampai /play
+                // total ~60-75 dtk setelah deadline utama (catatan review Muse).
+                const byse = await byseResolve(byseHref, parent, { deadlineAt: t0 + effDeadlineMs + 15000 });
                 if (byse && byse.hls) {
                     warmPlayCache(byse.hls);
-                    const ok = { code: 200, body: { status: true, title: slug, poster: null, hls: hlsUrl(byse.hls), direct: byse.hls, provider: "byse" } };
+                    const ok = { code: 200, body: { status: true, title: (stream && stream.title) || slug, poster: (stream && stream.poster) || null, hls: hlsUrl(byse.hls), direct: byse.hls, provider: "byse" } };
                     playCacheSet(slug, ok);
                     return res.status(200).json(ok.body);
                 }
             }
         } catch (e) { /* fallback gagal — lanjut perilaku lama di bawah */ }
     }
-    const effDeadlineMs = isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS;
-    const timedOut = Date.now() - t0 >= effDeadlineMs - 100;
+    // 404 karena race 30 dtk kehabisan waktu (bukan "tidak ada player")
+    // 500/502 transient tidak di-blacklist (bisa pulih sendiri).
+    // deadline efektif: series 45 dtk, film 30 dtk (dipakai untuk timedOut
+    // juga, supaya series yang 404 di 35-45 dtk tidak salah masuk
+    // negative-timeout cache 20 mnt — harus blacklist 6 jam)
     if (out.code === 404 && timedOut) playNegTimeoutSet(slug);
     if (out.code === 404 && !timedOut) playNegSet(slug);
     if (!timedOut) playCacheSet(slug, out);
