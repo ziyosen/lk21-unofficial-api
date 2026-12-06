@@ -88,9 +88,30 @@ function _yr(t) {
 
 const _yield = () => new Promise((t) => { setTimeout(t, 0); });
 
+// ---------------------------------------------------------------------------
+// Solver WASM (04 Des 2026) — AssemblyScript port of _gr (byse-pow.wasm).
+// Dipakai sebagai fast path di _solvePow + solvePowParallel; SEMUA pemakaian
+// fail-safe: loader dimuat malas, .wasm hilang/korup/nonaktif -> jalur JS
+// lama jalan tanpa perubahan perilaku. Mesin yang menyelesaikan solve
+// terakhir dicatat di _powLastEngine ("wasm"|"js") + di-log per solve.
+// ---------------------------------------------------------------------------
+let _powWasmMod = null; // cached require("./byse-pow-wasm") atau false
+let _powLastEngine = null;
+function _loadPowWasmModule() {
+    if (_powWasmMod !== null) return _powWasmMod;
+    try { _powWasmMod = require("./byse-pow-wasm"); }
+    catch (e) { _powWasmMod = false; }
+    return _powWasmMod;
+}
+function getPowEngine() { return _powLastEngine; }
+
 // Cari counter s sehingga hash(nonce + ":" + s) punya leading zero bits
 // >= difficulty. Mengembalikan String(s), atau null kalau budget habis.
 // Batch 1024 + yield antar batch supaya event loop tidak terblokir lama.
+// Fast path WASM: satu panggilan solve_range per batch (urutan s naik,
+// sama dengan loop JS — solusi yang ditemukan IDENTIK dengan loop JS).
+// Kalau WASM gagal di tengah jalan, batch itu diulang loop JS dari s yang
+// sama (solve_range atomik: gagal -> tidak ada kandidat yang terlewat).
 async function _solvePow(nonce, difficulty, budgetMs) {
     if (difficulty <= 0) return "0";
     const budget = budgetMs || 20000;
@@ -98,11 +119,24 @@ async function _solvePow(nonce, difficulty, budgetMs) {
     const start = Date.now();
     let s = 0;
     const batch = 1024;
+    const wasmMod = _loadPowWasmModule();
+    let wasmOn = !!wasmMod;
     for (;;) {
-        for (let c = 0; c < batch; c++) {
-            const d = _gr(_yr(prefix + s));
-            if (_wr(d) >= difficulty) return String(s);
-            s++;
+        if (wasmOn) {
+            let r = -1;
+            try { r = wasmMod.solveRangeWasm(prefix, s, 1, difficulty, batch); }
+            catch (e) { wasmOn = false; }
+            if (wasmOn) {
+                if (r !== -1) { _powLastEngine = "wasm"; return String(r >>> 0); }
+                s += batch;
+            }
+        }
+        if (!wasmOn) {
+            for (let c = 0; c < batch; c++) {
+                const d = _gr(_yr(prefix + s));
+                if (_wr(d) >= difficulty) { _powLastEngine = "js"; return String(s); }
+                s++;
+            }
         }
         if (Date.now() - start > budget) return null;
         await _yield();
@@ -121,15 +155,29 @@ async function solvePowParallel(nonce, difficulty, budgetMs, numWorkers) {
     if (!Worker) return _solvePow(nonce, difficulty, budgetMs);
     const budget = budgetMs || 20000;
     const n = Math.max(1, Math.min(8, numWorkers || 4));
-    const workerFile = path.join(__dirname, "byse-pow-worker.js");
+    // Worker WASM dulu (protokol workerData/postMessage identik dengan
+    // worker JS); kalau file worker WASM tidak ada -> worker JS lama.
+    // Worker WASM sendiri jatuh ke loop JS bila .wasm tidak bisa dimuat,
+    // jadi .wasm hilang/korup tidak pernah menggagalkan solve.
+    const jsWorkerFile = path.join(__dirname, "byse-pow-worker.js");
+    const wasmWorkerFile = path.join(__dirname, "byse-pow-worker-wasm.js");
+    const useWasmWorker = fs.existsSync(wasmWorkerFile);
+    const workerFile = useWasmWorker ? wasmWorkerFile : jsWorkerFile;
     if (!fs.existsSync(workerFile)) return _solvePow(nonce, difficulty, budgetMs);
     return new Promise((resolve) => {
         let done = false;
+        let engine = null; // mesin worker yang menemukan solusi ("wasm"|"js")
+        const t0 = Date.now();
         const workers = [];
         const finish = (sol) => {
             if (done) return;
             done = true;
+            clearTimeout(timer);
             for (const w of workers) { try { w.terminate(); } catch (e) {} }
+            const eng = engine || (useWasmWorker ? "wasm" : "js");
+            _powLastEngine = eng;
+            if (sol) console.log("[byse-pow] engine=" + eng + " solved " + (Date.now() - t0) + "ms");
+            else console.log("[byse-pow] engine=" + eng + " timeout " + (Date.now() - t0) + "ms");
             resolve(sol || null);
         };
         const timer = setTimeout(() => finish(null), budget + 500);
@@ -141,7 +189,7 @@ async function solvePowParallel(nonce, difficulty, budgetMs, numWorkers) {
                 w = new Worker(workerFile, { workerData: { nonce, difficulty, start: i, step: n, budgetMs: budget } });
             } catch (e) { continue; }
             workers.push(w);
-            w.on("message", (m) => { if (m && m.solution) finish(m.solution); });
+            w.on("message", (m) => { if (m && m.solution) { engine = m.engine || null; finish(m.solution); } });
             w.on("error", () => { /* worker mati -> tunggu yang lain */ });
             w.on("exit", () => {
                 if (!done && workers.every((x) => {
@@ -714,4 +762,4 @@ function startByseWarmer() {
     return true;
 }
 
-module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow, solvePowParallel, getCachedToken, setCachedToken, refreshByseToken, startByseWarmer, discoverByseEmbed, _extractByseEmbed, _byseSolveToken, _powCodeRemaining, _powCodeRecord, _verifyHlsAlive };
+module.exports = { byseResolve, byseEmbedInfo, byseDecrypt, _solvePow, solvePowParallel, getCachedToken, setCachedToken, refreshByseToken, startByseWarmer, discoverByseEmbed, _extractByseEmbed, _byseSolveToken, _powCodeRemaining, _powCodeRecord, _verifyHlsAlive, getPowEngine };
