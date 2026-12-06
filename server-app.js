@@ -519,14 +519,24 @@ async function seriesFallbackPlay(slug) {
         const EP_PAT_SHORT = /-episode-\d+(?:-\d{4})?$/i;
         let seriesSlug = slug;
         let isEpisodeSlug = false;
-        // Perbaikan Muse 6 Des (review Hermes): pakai "$1" agar tahun
-        // dipertahankan — just-makeup-season-2-episode-1-2024 -> just-makeup-2024
-        // (slug series membawa tahun), bukan just-makeup.
-        if (EP_PAT.test(slug)) { seriesSlug = slug.replace(/-season-\d+-episode-\d+(-\d{4})?$/i, "$1"); isEpisodeSlug = true; }
-        else if (EP_PAT_SHORT.test(slug)) { seriesSlug = slug.replace(/-episode-\d+(-\d{4})?$/i, "$1"); isEpisodeSlug = true; }
+        // Revisi Muse 6 Des v2 (bukti live /tv/): slug series tidak konsisten
+        // per judul — /tv/our-blues/ 200 tapi /tv/our-blues-2026/ 404, dst.
+        // Jadi tidak ada satu bentuk yang selalu benar: coba TANPA tahun dulu
+        // (lolos 3/3 judul live), lalu DENGAN tahun sebagai kandidat kedua.
+        if (EP_PAT.test(slug)) { seriesSlug = slug.replace(/-season-\d+-episode-\d+(-\d{4})?$/i, ""); isEpisodeSlug = true; }
+        else if (EP_PAT_SHORT.test(slug)) { seriesSlug = slug.replace(/-episode-\d+(-\d{4})?$/i, ""); isEpisodeSlug = true; }
         if (!seriesSlug) return null; // slug cuma suffix episode, bukan series
         if (isEpisodeSlug) console.log("[seriesFallbackPlay] slug episode -> series: " + slug + " -> " + seriesSlug);
-        const detail = await getEpisode(seriesSlug);
+        let detail = await getEpisode(seriesSlug);
+        if (!detail) {
+            // Kandidat 2: slug dengan tahun (untuk judul yang hanya ada bentuk bertahun).
+            const m = slug.match(/-(\d{4})$/);
+            if (m) {
+                const withYear = seriesSlug + m[1];
+                console.log("[seriesFallbackPlay] tanpa tahun gagal, coba: " + withYear);
+                detail = await getEpisode(withYear);
+            }
+        }
         if (!detail) return null;
         const eps = [];
         for (const list of Object.values(detail.episodes_by_season || {})) {
