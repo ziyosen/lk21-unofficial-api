@@ -1756,6 +1756,11 @@ app.get("/search", async (req, res) => {
 // Cache listing (29 Nov 2026): /movies/latest dkk fetch live dari 5 sumber WP
 // (6-21 dtk) tiap request, jadi homepage memuat lama. Cache in-memory agar
 // pengunjung berikutnya langsung dapat. Katalog tidak berubah tiap detik.
+// TTL listing DIPERPANJANG 7 Des 2026 (Bos: homepage ~25 dtk spinner, cek live 02:43 WIB):
+// latest 5->20 mnt, lainnya 10->30 mnt. Warmer tiap 4 mnt tapi re-warm dingin
+// butuh 12-30 dtk/endpoint dan server jenuh saat dingin serentak — TTL 5/10 mnt
+// menyisakan jendela cache dingin. Katalog berubah pelan (rilis harian), jadi
+// listing 20-30 mnt masih segar; warmer kini punya margin 5-7x.
 const __listingCache = new Map();
 const __listingCacheMax = 500; // 03 Des: 200 terlalu kecil (genre x halaman x latest x search) - clear-all bikin semua listing dingin berkala
 function __cacheGet(key, ttlMs) {
@@ -1775,7 +1780,7 @@ app.get("/movies/latest", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const ck = "latest:" + page;
-        const hit = __cacheGet(ck, 300000);
+        const hit = __cacheGet(ck, 1200000);
         if (hit) return res.json(hit);
         const { total_pages, movies } = await latestMovies(page);
         const clean = await dropAdult(movies);
@@ -1830,7 +1835,7 @@ app.get("/movies/genre/:genre", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const ck = "movies-genre:" + req.params.genre + ":" + page;
-        const hit = __cacheGet(ck, 600000);
+        const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, movies } = await getMovieByGenre(req.params.genre, page);
         const out = { status: true, developers: Developers, current_page: page, total_pages, results: movies };
@@ -1874,7 +1879,7 @@ app.get("/series/genre/:genre", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const ck = "series-genre:" + req.params.genre + ":" + page;
-        const hit = __cacheGet(ck, 600000);
+        const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await getSeriesByGenre(req.params.genre, page);
         const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
@@ -1898,7 +1903,7 @@ app.get("/series/country/:country", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const ck = "series-country:" + req.params.country + ":" + page;
-        const hit = __cacheGet(ck, 600000);
+        const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await getSeriesByCountry(req.params.country, page);
         const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
@@ -1922,7 +1927,7 @@ app.get("/series/year/:year", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const ck = "series-year:" + req.params.year + ":" + page;
-        const hit = __cacheGet(ck, 600000);
+        const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await getSeriesByYears(req.params.year, page);
         const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
@@ -1937,7 +1942,7 @@ app.get("/series/latest", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const ck = "series-latest:" + page;
-        const hit = __cacheGet(ck, 600000);
+        const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await latestSeries(page);
         const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
@@ -1957,7 +1962,7 @@ app.get("/series/featured", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const ck = "series-featured:" + page;
-        const hit = __cacheGet(ck, 600000);
+        const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await latestSeries(page);
         const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
@@ -1972,7 +1977,7 @@ app.get("/series/updated", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const ck = "series-updated:" + page;
-        const hit = __cacheGet(ck, 600000);
+        const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await latestSeries(page);
         const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
