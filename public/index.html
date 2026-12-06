@@ -582,13 +582,18 @@ async function openDetail(slug, listTitleEnc){
   sh.innerHTML='<div class="spin"></div>';
   try{
     let m={}, eps=[], isSeries=false;
-    try{ const j=await jget(`/movies/${slug}/stream`); m=j.result||{}; }catch(e){}
+    // Paralel (7 Des 2026, Bos: detail 10-30 dtk): /movies/:slug/stream dan
+    // /series/:slug/ independen — dulu berurutan (~26 dtk dingin), kini jalan
+    // bersamaan (~13 dtk dingin = max, bukan jumlah). Urutan merge tetap sama:
+    // stream dulu (termasuk guard redirect), lalu field series ditimpa.
+    const [sj, rj] = await Promise.allSettled([jget(`/movies/${slug}/stream`), jget(`/series/${slug}/`)]);
+    try{ if(sj.status==='fulfilled'){ m=sj.value.result||{}; } }catch(e){}
     // Guard: episode yang halaman sumbernya = halaman redirect (iklan nontondrama) → buang metadata-nya
     if(m && (m.redirect_page || /dialihkan ke/i.test(String(m.title||'')+String(m.synopsis||'')))){
       m={}; m.redirect_page=true;
     }
     try{
-      const js=await jget(`/series/${slug}/`); const r=js.result||{};
+      const r=(rj.status==='fulfilled' ? rj.value.result : null)||{};
       if(r.episodes&&r.episodes.length){
         isSeries=true; eps=r.episodes;
         if(!m.image)m.image=r.image;
