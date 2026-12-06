@@ -336,6 +336,10 @@ const https = require("https");
 // batas keseluruhan. resolveMoviePlay mengembalikan { code, body } (tidak
 // menulis res langsung) supaya race deadline bisa menang tanpa double-response.
 const PLAY_DEADLINE_MS = 30000;
+// v4 (c, usulan Muse 6 Des): deadline khusus slug series — rantai pra-fallback
+// terbukti ~34 dtk > 30 dtk, jadi series 404 race duluan. Series 45 dtk,
+// film tetap 30 dtk.
+const PLAY_DEADLINE_SERIES_MS = 45000;
 
 // ===== Semaphore /play (3 Des 2026, patch Muse — defense-in-depth) =====
 // Satu /play dingin bisa memicu 13-78 curl. Paling banyak PLAY_SEMAPHORE_MAX
@@ -1018,7 +1022,14 @@ async function resolveMoviePlayInner(slug, opts) {
         if (!iframe) {
             const ym = /-(\d{4})$/.exec(slug);
             if (ym) {
-                const epSlug = `${slug.slice(0, -5)}-season-1-episode-1-${ym[1]}`;
+                /* Fix v4 (bug slug ganda, laporan Muse 6 Des): slug bisa sudah
+                   memuat suffix season/episode (mis. our-blues-season-1-2026 ->
+                   dulu jadi our-blues-season-1-season-1-episode-1-2026, fetch
+                   404 sia-sia makan budget). Buang suffix season/episode dulu. */
+                const bare = slug.slice(0, -5)
+                    .replace(/-season-\d+-episode-\d+$/i, "")
+                    .replace(/-season-\d+$/i, "");
+                const epSlug = `${bare}-season-1-episode-1-${ym[1]}`;
                 try {
                     const page = await ambil(`${process.env.LK21_BASE_SERIES}${epSlug}`);
                     const $p = cheerio.load(page.data);
@@ -1172,12 +1183,25 @@ app.get("/movies/:slug/play", async (req, res) => {
     // P1: deadline absolut race /play — diteruskan ke byseResolve supaya
     // PoW inline hanya memakai sisa waktu (dikurangi cadangan). t0 diukur
     // SEBELUM antre semaphore, jadi waktu antre ikut memakan budget.
-    const deadlineAt = t0 + PLAY_DEADLINE_MS;
+    // v4 (c): slug series pakai deadline lebih panjang (45 dtk) — rantai
+    // pra-fallback series terbukti ~34 dtk sebelum seriesFallbackPlay sempat jalan.
+    const isSeriesSlug = /-season-\d+(-episode-\d+)?(-\d{4})?$/i.test(slug) || /-episode-\d+(-\d{4})?$/i.test(slug);
+    const deadlineAt = t0 + (isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS);
     let out;
     try {
         out = await playSemaphore.run(() => Promise.race([
             resolveMoviePlay(slug, { deadlineAt }),
-            new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), PLAY_DEADLINE_MS))
+            // v4 (b): seriesFallbackPlay dijalankan PARALEL sejak awal (bukan
+            // menunggu resolver embed utama gagal) — resolver utama biasanya
+            // gagal cepat (<8 dtk) untuk series, dan race Promise.race akan
+            // memakai hasil pertama yang sukses.
+            (async () => {
+                if (!isSeriesSlug) return null;
+                await new Promise((r) => setTimeout(r, 8000)); // beri resolver embed utama jalan dulu
+                const sf = await seriesFallbackPlay(slug);
+                return sf || undefined; // undefined = tidak menang race, biarkan jalur lain
+            })(),
+            new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS))
         ]));
     } catch (e) {
         if (e && (e.code === "PLAY_SEMAPHORE_TIMEOUT" || e.code === "PLAY_SEMAPHORE_QUEUE_FULL")) {
