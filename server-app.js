@@ -171,6 +171,21 @@ async function vidaraHls(filecode) {
 
 async function episodeHls(slug) {
     const base = process.env.LK21_BASE_SERIES || "";
+    // 7 Des 2026: probe EMBED ABYSS dulu, sebelum fetch halaman base primer.
+    // Fetch base primer dulu (tv9) bisa 302/challenge/timeout 10 dtk dan
+    // memblokir jalur abyss sama sekali (ketemu saat TR S4: base primer tv9
+    // gagal, jalur abyss tidak pernah dicoba).
+    const abyssBase = process.env.LK21_BASE_SERIES_EPISODE_ABYSS || "";
+    const abyssTry = async (b, tag) => {
+        if (!b) return null;
+        const r = await abyssHlsFromPage(b + "eps/" + slug + "/", b);
+        if (process.env.ABYSS_DEBUG) console.log("[abyss] " + tag + ":", r ? "OK" : "null");
+        return r;
+    };
+    let ab = await abyssTry(abyssBase, "env");
+    if (!ab && base && base !== abyssBase) ab = await abyssTry(base, "primary");
+    if (ab && ab.file) return { file: ab.file, title: ab.title, poster: ab.poster };
+
     const pageRes = await fetch(base + "eps/" + encodeURIComponent(slug) + "/", {
         signal: AbortSignal.timeout(10000),
         headers: { "User-Agent": "Mozilla/5.0", "Referer": base }
@@ -179,19 +194,6 @@ async function episodeHls(slug) {
     const $ = cheerio.load(html);
     const title = $("h1.entry-title").first().text().trim() || slug;
     const poster = $("meta[property=\"og:image\"]").attr("content") || null;
-    // (7 Des 2026) Episode mirror .live memakai player.abyssplayer.com —
-    // coba dulu SEBELUM jalur muvipro/vidara (TR S4 bukti live: abyss 0,4 dtk
-    // vs rantai vidara 404). Gagal -> lanjut jalur lama.
-    // Kalau LK21_BASE_SERIES_EPISODE_ABYSS di-set (base mirror yang memakai
-    // player abyssplayer, mis. lk21-layarkaca21.live), coba dulu SEBELUM
-    // base primer (TR S4 bukti live: abyss 0,4 dtk vs rantai vidara 404).
-    const abyssBase = process.env.LK21_BASE_SERIES_EPISODE_ABYSS || "";
-    if (abyssBase) {
-        const ab = await abyssHlsFromPage(abyssBase + "eps/" + slug + "/", abyssBase);
-        if (ab && ab.file) return { file: ab.file, title: ab.title, poster: ab.poster };
-    }
-    const ab = await abyssHlsFromPage(base + "eps/" + slug + "/", base);
-    if (ab && ab.file) return { file: ab.file, title: ab.title, poster: ab.poster };
     const pid = ($("#muvipro_player_content_id").attr("data-id") || "").trim();
     if (!pid) return null;
     const tabs = [];
@@ -241,12 +243,18 @@ async function episodeHls(slug) {
    (pola sama) supaya /hls meneruskannya. */
 const ABYSS_TIMEOUT_MS = Number(process.env.ABYSS_TIMEOUT_MS) || 10000;
 async function abyssHlsFromPage(pageUrl, epsBase) {
+    if (process.env.ABYSS_DEBUG) console.log("[abyss] page enter:", pageUrl);
     try {
-        const res = await fetch(pageUrl, {
-            signal: AbortSignal.timeout(ABYSS_TIMEOUT_MS),
-            headers: { "User-Agent": "Mozilla/5.0", "Referer": epsBase || "" }
-        });
-        const html = await res.text();
+        // ambil() (fetcher): race direct + proxy residensial + deteksi challenge
+        // CF — mirror lk21 memblokir IP datacenter (Lambda/Vercel), jadi fetch
+        // polos dari Netlify bisa 403/challenge padahal dari VM 200.
+        let page;
+        try { page = await ambil(pageUrl); }
+        catch (e) {
+            if (process.env.ABYSS_DEBUG) console.log("[abyss] ambil gagal:", e.message, "status=", e.status);
+            return null;
+        }
+        const html = page.data;
         const $ = cheerio.load(html);
         const title = $("h1.entry-title").first().text().trim() || pageUrl;
         const poster = $('meta[property="og:image"]').attr("content") || null;
@@ -257,10 +265,12 @@ async function abyssHlsFromPage(pageUrl, epsBase) {
             const m = /https?:\/\/player\.abyssplayer\.com\/[A-Za-z0-9_-]+/i.exec(html);
             if (m) embed = m[0];
         }
+        if (process.env.ABYSS_DEBUG) console.log("[abyss] page ok len=", html.length, "embed=", embed);
         if (!embed) return null;
         const file = await abyssResolveFile(embed, pageUrl);
+        if (process.env.ABYSS_DEBUG) console.log("[abyss] file=", file);
         return file ? { file, title, poster } : null;
-    } catch (e) { return null; }
+    } catch (e) { if (process.env.ABYSS_DEBUG) console.log("[abyss] outer catch:", e.message); return null; }
 }
 function abyssFetchText(url, referer) {
     return fetch(url, {
