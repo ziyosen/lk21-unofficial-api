@@ -21,7 +21,12 @@ async function getCountriesSeries() {
             const href = new URL(link, base).pathname.split("/").filter(Boolean).pop();
             if (!href || seen.has(href)) return;
             seen.add(href);
-            countries.push({ name, href });
+            /* UI duplikat "Korea"/"KR" (temuan Muse 8 Des): kedua kategori ada
+               beneran di sumber (korea = drakor utama, kr = kategori terpisah
+               berisi ~10 judul). Jangan dihapus (bukan duplikat data), cukup
+               label dibedakan supaya menu Negara tidak terlihat dobel. */
+            const label = /^kr$/i.test(name) ? "Korea (KR)" : name;
+            countries.push({ name: label, href });
         });
         return countries;
     } catch (err) {
