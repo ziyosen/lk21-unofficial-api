@@ -182,6 +182,14 @@ async function episodeHls(slug) {
     // (7 Des 2026) Episode mirror .live memakai player.abyssplayer.com —
     // coba dulu SEBELUM jalur muvipro/vidara (TR S4 bukti live: abyss 0,4 dtk
     // vs rantai vidara 404). Gagal -> lanjut jalur lama.
+    // Kalau LK21_BASE_SERIES_EPISODE_ABYSS di-set (base mirror yang memakai
+    // player abyssplayer, mis. lk21-layarkaca21.live), coba dulu SEBELUM
+    // base primer (TR S4 bukti live: abyss 0,4 dtk vs rantai vidara 404).
+    const abyssBase = process.env.LK21_BASE_SERIES_EPISODE_ABYSS || "";
+    if (abyssBase) {
+        const ab = await abyssHlsFromPage(abyssBase + "eps/" + slug + "/", abyssBase);
+        if (ab && ab.file) return { file: ab.file, title: ab.title, poster: ab.poster };
+    }
     const ab = await abyssHlsFromPage(base + "eps/" + slug + "/", base);
     if (ab && ab.file) return { file: ab.file, title: ab.title, poster: ab.poster };
     const pid = ($("#muvipro_player_content_id").attr("data-id") || "").trim();
