@@ -441,19 +441,19 @@ function playEnvInt(name, def, min) {
     if (!Number.isFinite(v) || v < min) return def;
     return v;
 }
-// 3 slot: 4 vCPU, satu resolve dingin = belasan curl + fetch sekuensial + parse
-// cheerio. 3 konkurensi ~ 3x40-78 curl worst-case (bukan 15x), load ~2-3.
-// 2 terlalu pelan; 4 mendekati beban insiden. Bisa diubah via env tanpa redeploy.
-const PLAY_SEMAPHORE_MAX = playEnvInt("PLAY_SEMAPHORE_MAX", 3, 1);
+// (B, 8 Des 2026, kesepakatan Muse+Hermes): 3->6 — dulu 3 (4 vCPU, satu
+// resolve dingin = belasan curl). Naik HANYA setelah (A) warmer serial/pelan
+// jalan + logging (E) terpasang; target 6 dulu (bukan 8), ke 8 cuma kalau
+// monitoring 1-2 hari bersih. Tetap bisa diubah via env tanpa redeploy.
+const PLAY_SEMAPHORE_MAX = playEnvInt("PLAY_SEMAPHORE_MAX", 6, 1);
 // 10 dtk (P1, 04 Des 2026; dulu 20 dtk): ~2-3x pergantian slot pada 3 slot
 // (median resolve dingin 12,3 dtk, sapuan P0 874 judul). 20 dtk + race 30 dtk
 // = 50 dtk tunggu terburuk di sisi klien — konsisten dengan ekor SLOW P0
 // (maks 44,4 dtk, 21 judul >30 dtk). Yang jauh di belakang antrean lebih
-// baik cepat 503 + retry (Retry-After 5) daripada menggantung 50 dtk.
-// Bisa diubah via env tanpa redeploy; maks slot (3) + antrean maks (30)
-// TIDAK berubah. Sapuan P0 mencatat 13x shed 503 pada timeout 20 dtk di
-// bawah 4 runner paralel (beban buatan, bukan beban pengguna nyata).
-const PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS = playEnvInt("PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS", 10000, 1000);
+// (B, 8 Des 2026): timeout tunggu antrean 10->20 dtk — dengan 6 slot,
+// pengguna nyata lebih baik menunggu sebentar daripada 503 di jam sedang.
+// Maks slot (6) + antrean maks (30) tetap bisa diubah via env.
+const PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS = playEnvInt("PLAY_SEMAPHORE_QUEUE_TIMEOUT_MS", 20000, 1000);
 // 30 antrean: pengaman burst supaya memori/antrean tidak tumbuh tanpa batas.
 const PLAY_SEMAPHORE_QUEUE_MAX = playEnvInt("PLAY_SEMAPHORE_QUEUE_MAX", 30, 1);
 
@@ -1237,8 +1237,18 @@ async function resolveMoviePlay(slug, opts) {
     return resolveMoviePlayInner(slug, opts);
 }
 
+// ===== Logging ringan (E, 8 Des 2026, kesepakatan Muse+Hermes) =====
+// Prasyarat evaluasi (B): catat request /play masuk (hit cache / blacklist /
+// antre / resolve), shed 503, dan hasil resolve dingin — satu baris per
+// event ke stdout/journald, tanpa PII, sampling tidak perlu (volume rendah).
+function playLog(event, slug, extra) {
+    const line = "[play-log] " + event + " slug=" + slug + (extra ? " " + extra : "");
+    (event === "shed" || event === "resolve_fail" || event === "resolve_timeout") ? console.warn(line) : console.log(line);
+}
+
 app.get("/movies/:slug/play", async (req, res) => {
     const slug = req.params.slug;
+    playLog("request", slug, "fresh=" + (req.query.fresh ? 1 : 0));
     if (!req.query.fresh) {
         const hit = playCacheGet(slug);
         if (hit) {
@@ -1251,15 +1261,18 @@ app.get("/movies/:slug/play", async (req, res) => {
             // tetap bisa meneruskan Referer embed saat player minta MP4.
             if (hit.body && hit.body.provider === "juraganfilm" && hit.body.embedUrl && u) registerJuraganReferer(u, hit.body.embedUrl);
             if (hit.body && hit.body.provider === "sohib21" && hit.body.kind === "mp4" && hit.body.embedUrl && u) registerSohibReferer(u, hit.body.embedUrl);
+            playLog("cache_hit", slug);
             return res.status(hit.code).json(hit.body);
         }
         // Blacklist stream-kosong (usulan Muse): 404 cepat tanpa resolve ulang.
         if (playNegGet(slug)) {
+            playLog("blacklist_hit", slug);
             return res.status(404).json({ status: false, message: "Player tidak ditemukan (blacklisted, coba ?fresh=1)", cached_negative: true });
         }
         // Negative cache 404-timeout (patch Muse 5 Des): timeout 30 dtk bukan
         // bukti mati permanen — di-cache hanya 20 mnt, klik ulang jadi instan.
         if (playNegTimeoutGet(slug)) {
+            playLog("negtimeout_hit", slug);
             return res.status(404).json({ status: false, message: "Player tidak ditemukan (timeout, coba lagi nanti atau ?fresh=1)", cached_negative: true });
         }
     }
@@ -1298,8 +1311,7 @@ app.get("/movies/:slug/play", async (req, res) => {
         ]));
     } catch (e) {
         if (e && (e.code === "PLAY_SEMAPHORE_TIMEOUT" || e.code === "PLAY_SEMAPHORE_QUEUE_FULL")) {
-            console.warn("[play-semaphore] shed slug=" + slug + " reason=" + e.code +
-                " waitMs=" + (e.waitMs || 0) + " stats=" + JSON.stringify(playSemaphore.stats()));
+            playLog("shed", slug, "reason=" + e.code + " waitMs=" + (e.waitMs || 0) + " stats=" + JSON.stringify(playSemaphore.stats()));
             res.set("Retry-After", "5");
             return res.status(503).json({ status: false, message: "Server sedang sibuk, coba lagi sebentar.", retry_after_seconds: 5 });
         }
@@ -1350,6 +1362,8 @@ app.get("/movies/:slug/play", async (req, res) => {
     // deadline efektif: series 45 dtk, film 30 dtk (dipakai untuk timedOut
     // juga, supaya series yang 404 di 35-45 dtk tidak salah masuk
     // negative-timeout cache 20 mnt — harus blacklist 6 jam)
+    playLog(out.code === 200 ? "resolve_ok" : (timedOut ? "resolve_timeout" : "resolve_fail"), slug,
+        "code=" + out.code + " dtMs=" + (Date.now() - t0) + " timedOut=" + (timedOut ? 1 : 0));
     if (out.code === 404 && timedOut) playNegTimeoutSet(slug);
     if (out.code === 404 && !timedOut) playNegSet(slug);
     if (!timedOut) playCacheSet(slug, out);
@@ -1924,7 +1938,8 @@ app.get("/movies/latest", async (req, res) => {
 
 app.get("/movies/genres", async (_, res) => {
     try {
-        const hit = __cacheGet("genres", 600000);
+        // TTL 6-12 jam (8 Des, kesepakatan Muse+Hermes): daftar genre nyaris tak pernah berubah.
+        const hit = __cacheGet("genres", 9 * 3600 * 1000);
         if (hit) return res.json(hit);
         const genres = await getGenresMovies();
         const out = { status: true, developers: Developers, results: genres };
@@ -1937,7 +1952,7 @@ app.get("/movies/genres", async (_, res) => {
 
 app.get("/movies/years", async (_, res) => {
     try {
-        const hit = __cacheGet("years", 600000);
+        const hit = __cacheGet("years", 9 * 3600 * 1000); // TTL 6-12 jam (8 Des, kesepakatan Muse+Hermes)
         if (hit) return res.json(hit);
         const years = await getYearsMovies();
         const out = { status: true, developers: Developers, results: years };
@@ -1950,7 +1965,7 @@ app.get("/movies/years", async (_, res) => {
 
 app.get("/movies/countries", async (_, res) => {
     try {
-        const hit = __cacheGet("countries", 600000);
+        const hit = __cacheGet("countries", 9 * 3600 * 1000); // TTL 6-12 jam (8 Des, kesepakatan Muse+Hermes)
         if (hit) return res.json(hit);
         const countries = await getCountriesMovies();
         const out = { status: true, developers: Developers, results: countries };
@@ -1998,8 +2013,13 @@ app.get("/movies/country/:country", async (req, res) => {
 
 app.get("/series/genres", async (_, res) => {
     try {
+        // TTL 6-12 jam (8 Des, kesepakatan Muse+Hermes) — dulu tanpa cache.
+        const hit = __cacheGet("series-genres", 9 * 3600 * 1000);
+        if (hit) return res.json(hit);
         const genres = await getGenresSeries();
-        res.json({ status: true, developers: Developers, results: genres });
+        const out = { status: true, developers: Developers, results: genres };
+        __cacheSet("series-genres", out);
+        return res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -2022,8 +2042,12 @@ app.get("/series/genre/:genre", async (req, res) => {
 
 app.get("/series/countries", async (_, res) => {
     try {
+        const hit = __cacheGet("series-countries", 9 * 3600 * 1000);
+        if (hit) return res.json(hit);
         const countries = await getCountriesSeries();
-        res.json({ status: true, developers: Developers, results: countries });
+        const out = { status: true, developers: Developers, results: countries };
+        __cacheSet("series-countries", out);
+        return res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -2046,8 +2070,12 @@ app.get("/series/country/:country", async (req, res) => {
 
 app.get("/series/years", async (_, res) => {
     try {
+        const hit = __cacheGet("series-years", 9 * 3600 * 1000);
+        if (hit) return res.json(hit);
         const years = await getYearsSeries();
-        res.json({ status: true, developers: Developers, results: years });
+        const out = { status: true, developers: Developers, results: years };
+        __cacheSet("series-years", out);
+        return res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
