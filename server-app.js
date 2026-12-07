@@ -179,6 +179,11 @@ async function episodeHls(slug) {
     const $ = cheerio.load(html);
     const title = $("h1.entry-title").first().text().trim() || slug;
     const poster = $("meta[property=\"og:image\"]").attr("content") || null;
+    // (7 Des 2026) Episode mirror .live memakai player.abyssplayer.com —
+    // coba dulu SEBELUM jalur muvipro/vidara (TR S4 bukti live: abyss 0,4 dtk
+    // vs rantai vidara 404). Gagal -> lanjut jalur lama.
+    const ab = await abyssHlsFromPage(base + "eps/" + slug + "/", base);
+    if (ab && ab.file) return { file: ab.file, title: ab.title, poster: ab.poster };
     const pid = ($("#muvipro_player_content_id").attr("data-id") || "").trim();
     if (!pid) return null;
     const tabs = [];
@@ -216,6 +221,69 @@ async function episodeHls(slug) {
         } catch (e) { /* coba tab berikut */ }
     }
     return null;
+}
+
+/* abyssResolve (7 Des 2026, temuan buruan sumber TR S4): episode /eps/<slug>/
+   di mirror .live memakai player.abyssplayer.com (bukan vidara/videonode).
+   Halaman embed berisi datas="<base64 JSON>"; media didekrip AES-256-CTR
+   dengan key = md5hex(user_id:slug:md5_id) (bytes ascii, iv = 16 byte pertama
+   keyHex). Hasil: mp4.fristDatas[] URL langsung .fd — HTTP Range 206 dengan
+   Referer halaman embed. Flow terverifikasi live 6 Des (skill
+   abyssplayer-resolver). Referer per-URL dicatat ke registry sohib21
+   (pola sama) supaya /hls meneruskannya. */
+const ABYSS_TIMEOUT_MS = Number(process.env.ABYSS_TIMEOUT_MS) || 10000;
+async function abyssHlsFromPage(pageUrl, epsBase) {
+    try {
+        const res = await fetch(pageUrl, {
+            signal: AbortSignal.timeout(ABYSS_TIMEOUT_MS),
+            headers: { "User-Agent": "Mozilla/5.0", "Referer": epsBase || "" }
+        });
+        const html = await res.text();
+        const $ = cheerio.load(html);
+        const title = $("h1.entry-title").first().text().trim() || pageUrl;
+        const poster = $('meta[property="og:image"]').attr("content") || null;
+        // iframe abyssplayer bisa src=about:blank + data-litespeed-src (lazy load)
+        let embed = $('iframe[src*="abyssplayer.com"]').attr("src") || null;
+        if (!embed || embed === "about:blank") embed = $('iframe[data-litespeed-src*="abyssplayer.com"]').attr("data-litespeed-src") || null;
+        if (!embed) {
+            const m = /https?:\/\/player\.abyssplayer\.com\/[A-Za-z0-9_-]+/i.exec(html);
+            if (m) embed = m[0];
+        }
+        if (!embed) return null;
+        const file = await abyssResolveFile(embed, pageUrl);
+        return file ? { file, title, poster } : null;
+    } catch (e) { return null; }
+}
+function abyssFetchText(url, referer) {
+    return fetch(url, {
+        signal: AbortSignal.timeout(ABYSS_TIMEOUT_MS),
+        headers: { "User-Agent": "Mozilla/5.0", "Referer": referer || "https://lk21-layarkaca21.fit/" }
+    }).then((r) => r.text());
+}
+async function abyssResolveFile(embedUrl, referer) {
+    try {
+        const html = await abyssFetchText(embedUrl, referer);
+        const b64 = (/datas\s*=\s*"([^"]+)"/.exec(html) || [])[1];
+        if (!b64) return null;
+        const crypto = require("crypto");
+        const obj = JSON.parse(Buffer.from(b64, "base64").toString("latin1"));
+        const media = Buffer.from(obj.media, "latin1");
+        const keyHex = crypto.createHash("md5")
+            .update(String(obj.user_id) + ":" + obj.slug + ":" + String(obj.md5_id)).digest("hex");
+        const d = crypto.createDecipheriv("aes-256-ctr",
+            Buffer.from(keyHex, "binary"), Buffer.from(keyHex.slice(0, 16), "binary"));
+        const plain = JSON.parse(Buffer.concat([d.update(media), d.final()]).toString("utf8"));
+        const fr = (plain.mp4 && plain.mp4.fristDatas) || [];
+        // Pilih 720p (res_id 4) kalau ada, kalau tidak yang pertama.
+        const pick = fr.find((x) => x.res_id === 4) || fr[0];
+        if (!pick || !pick.url) return null;
+        const file = /^https?:\/\//.test(pick.url) ? pick.url
+            : (plain.mp4.domains && plain.mp4.domains[0] ? "https://" + plain.mp4.domains[0] + "/" + pick.url.replace(/^\//, "") : null);
+        if (!file) return null;
+        allowDynamicHost(file);
+        registerSohibReferer(file, embedUrl); // Referer embed utk /hls (pola sohib21)
+        return file;
+    } catch (e) { return null; }
 }
 
 // Film lk21asia (tema GMR/muvipro): halaman /<slug>/ -> post_id + tab player ->
@@ -1451,7 +1519,7 @@ app.get("/hls", async (req, res) => {
     let h; try { h = new URL(u).hostname; } catch { return res.status(400).end("bad url"); }
     // CDN rotasi sumber memakai pola <hewan>.<brand>.xyz (duck/bunny/cat/... × qornexia/blaytoro/...)
     // + byse/SprintCDN: edge*.sprintcdn.owphbf24.com (resolver bysesayeveum, HLS 1080p).
-    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
+    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$|(^|\.)sssrr\.org$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
     // Sohib21 (04 Des 2026): VIDCUY MP4 (r2.cdnvidcuy.xyz) — Referer =
     // halaman embed vidcuy/crotvids dari registry server-side (pola
     // juraganfilm); tanpa entri registry, pakai origin vidcuy (probe:
@@ -1466,7 +1534,8 @@ app.get("/hls", async (req, res) => {
         ? (juraganRefererFor(u) || "https://tv54.juragan.film/")
         : (isVidcuy
         ? (sohib21RefererFor(u) || "https://vidcuy.xyz/")
-        : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/")))));
+        : ((/\.sssrr\.org$/.test(h)) ? (sohib21RefererFor(u) || "")
+        : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/"))))));
     // m3u8 dari cache (playlist VOD statis, TTL 5 mnt) — hemat ~3-4 dtk
     // per playlist. Tetap panaskan 10 segmen pertama dari segList tersimpan.
     if (u.includes(".m3u8")) {
