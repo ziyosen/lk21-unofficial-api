@@ -1543,6 +1543,26 @@ app.get("/img", async (req, res) => {
     }
 });
 
+// [play-log] (08 Des 2026): logging ringan jalur /hls untuk diagnosa
+// mati-menit-30 — satu baris JSON per request playlist/segmen: status,
+// ukuran vs content-length upstream, err.message kalau gagal. File
+// dirotasi >5MB. Non-breaking: semua log dibungkus try/catch diam.
+const HLS_LOG_PATH = process.env.HLS_LOG_PATH || "/tmp/zona-hls-playlog.jsonl";
+const HLS_LOG_MAX = 5 * 1024 * 1024;
+const fs = require("fs");
+function hlsLog(kind, url, status, bytes, expected, err) {
+    try {
+        try { if (fs.existsSync(HLS_LOG_PATH) && fs.statSync(HLS_LOG_PATH).size > HLS_LOG_MAX) fs.renameSync(HLS_LOG_PATH, HLS_LOG_PATH + ".1"); } catch (e) {}
+        let host = "", tail = "";
+        try { const _u = new URL(url); host = _u.hostname; tail = _u.pathname.split("/").pop().slice(0, 48); } catch (e) {}
+        fs.appendFileSync(HLS_LOG_PATH, JSON.stringify({
+            ts: new Date().toISOString(), kind, host, file: tail,
+            status: status, bytes: bytes, expected: expected || null,
+            err: err ? String(err.message || err).slice(0, 200) : null
+        }) + "\n");
+    } catch (e) { /* logging tidak boleh bikin playback gagal */ }
+}
+
 app.get("/hls", async (req, res) => {
     if (!rateLimit(req, res, 900, 60000)) return;
     const u = req.query.u;
@@ -1551,7 +1571,7 @@ app.get("/hls", async (req, res) => {
     let h; try { h = new URL(u).hostname; } catch { return res.status(400).end("bad url"); }
     // CDN rotasi sumber memakai pola <hewan>.<brand>.xyz (duck/bunny/cat/... × qornexia/blaytoro/...)
     // + byse/SprintCDN: edge*.sprintcdn.owphbf24.com (resolver bysesayeveum, HLS 1080p).
-    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$|(^|\.)sssrr\.org$/.test(h) && !dynamicHostAllowed(h)) return res.status(403).end("host tidak diizinkan");
+    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$|(^|\.)sssrr\.org$/.test(h) && !dynamicHostAllowed(h)) { hlsLog("blocked", u, 403, 0, null); return res.status(403).end("host tidak diizinkan"); }
     // Sohib21 (04 Des 2026): VIDCUY MP4 (r2.cdnvidcuy.xyz) — Referer =
     // halaman embed vidcuy/crotvids dari registry server-side (pola
     // juraganfilm); tanpa entri registry, pakai origin vidcuy (probe:
@@ -1618,6 +1638,7 @@ app.get("/hls", async (req, res) => {
         if (ct.includes("application/json")) return res.status(502).end("upstream bukan video (json)");
         if (u.includes(".m3u8") || ct.includes("mpegurl")) {
             let txt = await r.text();
+            hlsLog("playlist", u, r.status, Buffer.byteLength(txt), parseInt(r.headers.get("content-length"), 10));
             const base = new URL(u);
             const segList = [];
             for (const line of txt.split("\n")) {
@@ -1630,6 +1651,7 @@ app.get("/hls", async (req, res) => {
             // = file mati — 502, jangan 200 kosong. Master playlist
             // wajar: punya varian (segList terisi).
             if (!txt.includes("#EXTM3U") || (!txt.includes("#EXT-X-STREAM-INF") && segList.length === 0)) {
+                hlsLog("playlist-bad", u, 502, Buffer.byteLength(txt), null, new Error("playlist mati/kosong"));
                 return res.status(502).end("playlist mati/kosong");
             }
             // Daftarkan host segmen yang disebut playlist ini (prefix + brand
@@ -1671,6 +1693,7 @@ app.get("/hls", async (req, res) => {
         const ent = segIndex.get(u);
         if (ent) segWarmAhead(ent.list, ent.idx, 10);
         if (cached) {
+            hlsLog("seg-cache", u, 200, cached.buf.length, null);
             res.set("Content-Type", cached.ct);
             res.set("Cache-Control", "public, max-age=86400");
             res.set("X-Zona-Cache", "HIT");
@@ -1721,7 +1744,8 @@ app.get("/hls", async (req, res) => {
         // yang diawali "{" atau "<". Cek chunk pertama saja; chunk video
         // normal (>=1KB) langsung ditulis tanpa menunggu.
         let first = await reader.read();
-        if (first.done) return res.status(502).end("upstream kosong");
+        if (first.done) { hlsLog("seg-empty", u, 502, 0, parseInt(r.headers.get("content-length"), 10)); return res.status(502).end("upstream kosong"); }
+        let totalSent = 0;
         let second = null;
         if (first.value.length < 1024) {
             second = await reader.read();
@@ -1731,14 +1755,18 @@ app.get("/hls", async (req, res) => {
             }
         }
         if (!res.write(first.value)) await new Promise(ok => res.once("drain", ok));
-        if (second && !second.done) { if (!res.write(second.value)) await new Promise(ok => res.once("drain", ok)); }
+        totalSent += first.value.length;
+        if (second && !second.done) { if (!res.write(second.value)) await new Promise(ok => res.once("drain", ok)); totalSent += second.value.length; }
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;
             if (!res.write(value)) { await new Promise(ok => res.once("drain", ok)); }
+            totalSent += value.length;
         }
         res.end();
+        hlsLog("seg", u, 200, totalSent, parseInt(r.headers.get("content-length"), 10));
     } catch (err) {
+        hlsLog("seg-err", u, 502, 0, null, err);
         res.status(502).end("proxy error: " + err.message);
     }
 });
