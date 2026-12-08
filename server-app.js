@@ -2275,11 +2275,16 @@ function negGet(key, fresh) {
 app.get("/series/:slug/", async (req, res) => {
     try {
         /* Cache TTL 30 menit per slug — jangan fetch ulang ke sumber
-           setiap kali judul yang sama dibuka (jangan agresif ke sumber). */
+           setiap kali judul yang sama dibuka (jangan agresif ke sumber).
+           ?fresh=1 melewati POSITIVE cache juga (8 Des: sebelumnya fresh
+           hanya melewati neg cache, jadi ?fresh=1 setelah judul sukses
+           tetap balik data cache — berguna untuk trace jalur detail). */
         if (!global.__zonaSeriesCache) global.__zonaSeriesCache = new Map();
-        const cached = global.__zonaSeriesCache.get(req.params.slug);
-        if (cached && Date.now() - cached.ts < 30 * 60 * 1000) {
-            return res.json({ status: true, developers: Developers, result: cached.data, cached: true });
+        if (!req.query.fresh) {
+            const cached = global.__zonaSeriesCache.get(req.params.slug);
+            if (cached && Date.now() - cached.ts < 30 * 60 * 1000) {
+                return res.json({ status: true, developers: Developers, result: cached.data, cached: true });
+            }
         }
         const neg = negGet(req.params.slug, req.query.fresh);
         if (neg) {
