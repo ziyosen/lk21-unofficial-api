@@ -62,7 +62,34 @@ function acak(arr) {
 
 function isChallenge(body) {
     const cek = (body || "").slice(0, 3000);
-    return /just a moment|tunggu sebentar|cf-chl|challenge-platform/i.test(cek);
+    return /just a moment|tunggu sebentar|cf-chl|challenge-platform|one moment, please|window\.location\.reload\(\);/i.test(cek);
+}
+
+/* Clearance "One moment, please..." openresty (9 Des 2026): layarkaca21.city
+   kini menyajikan challenge JS obfuscated (bukan CF klasik) untuk direct +
+   sebagian besar proxy — 16x 404 judul sama & resolve /play lambat (alert
+   Muse 8 Des). Cookie wssplashchk dari solver chromium (patchright/playwright)
+   membuat request langsung lolos. Cookie dikirim via env LK21_CITY_CLEARANCE
+   (JSON format solver: {userAgent, cookies:[{name,value,domain,path}]}),
+   TIDAK di-commit — diset sebagai env di host/Netlify. */
+let cityClearance = null;
+try {
+    if (process.env.LK21_CITY_CLEARANCE) {
+        cityClearance = JSON.parse(process.env.LK21_CITY_CLEARANCE);
+    }
+} catch (e) { cityClearance = null; }
+
+function isCityHost(url) {
+    try { return /(^|\.)layarkaca21\.city$/i.test(new URL(url).hostname); }
+    catch (e) { return false; }
+}
+
+function cityCookieHeader() {
+    if (!cityClearance || !Array.isArray(cityClearance.cookies)) return null;
+    const pairs = cityClearance.cookies
+        .filter((c) => c && c.name && c.value !== undefined && /layarkaca21\.city/i.test(c.domain || ""))
+        .map((c) => c.name + "=" + c.value);
+    return pairs.length ? pairs.join("; ") : null;
 }
 
 /* curl 1x → { done, kill }. done = Promise<{ status, body }>.
@@ -82,6 +109,12 @@ function curlOnce(url, proxy) {
             "-H", "Referer: https://tv12.lk21official.cc/",
         ];
         if (proxy) args.unshift("-x", proxy);
+        // Cookie clearance layarkaca21.city (challenge openresty) — dikirim
+        // juga walau lewat proxy, supaya jalur proxy tidak lagi balik challenge.
+        if (isCityHost(url)) {
+            const ck = cityCookieHeader();
+            if (ck) { args.push("-H", "Cookie: " + ck); }
+        }
         args.push(url);
         child = execFile("curl", args, { maxBuffer: 20 * 1024 * 1024, timeout: TIMEOUT_MS + 3000 }, (err, stdout) => {
             settled = true;
