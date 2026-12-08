@@ -1028,13 +1028,21 @@ async function resolveMoviePlayInner(slug, opts) {
         // Multi-source: kedua base film (lk21asia + layarkaca21.city) + base series.
         // Semua base diambil PARALEL (bukan satu-satu): satu ambil() bisa
         // ~12 dtk kalau proxy menggantung — berurutan bisa 3x lipat.
+        // Patch per-base (usulan Muse 8 Des, disetujui cross-review): tiap
+        // base di-race dengan timeout per-base — sebelumnya allSettled
+        // MENUNGGU SEMUA base (tv9 hang TCP 12-15 dtk memakan seluruh
+        // budget 30 dtk). Cap 8 dtk per base; tv9 (series) terakhir +
+        // budget lebih kecil (5 dtk) supaya base mati tak makan budget.
         let iframe = null;
         let bysesayeveumEmbed = null;
         let bysesayeveumParent = null;
+        const BASE_TIMEOUT_MS = 8000;
+        const SERIES_BASE_TIMEOUT_MS = 5000;
         const bases = [...movieBases(), process.env.LK21_BASE_SERIES].filter(Boolean);
-        const settled = await Promise.allSettled(bases.map(async (base) => {
-            const page = await ambil(`${base}${slug}`);
-            return cheerio.load(page.data);
+        const baseTimeout = (base) => (base === process.env.LK21_BASE_SERIES ? SERIES_BASE_TIMEOUT_MS : BASE_TIMEOUT_MS);
+        const settled = await Promise.all(bases.map(async (base) => {
+            const page = await raceMs(ambil(`${base}${slug}`), baseTimeout(base));
+            return { base, page };
         }));
         /* Redirect-stub (2 Des 2026): halaman tv12/<slug> untuk banyak judul
            series/film kini hanya halaman "Mengalihkan ke nontondrama ..." berisi
@@ -1044,8 +1052,8 @@ async function resolveMoviePlayInner(slug, opts) {
            di sana (rantai iframe3 sudah ada di bawah). Terbukti e2e:
            my-true-friend-season-1-episode-1-2019 -> playcdn m3u8 200. */
         for (const s of settled) {
-            if (s.status !== "fulfilled") continue;
-            const $p = s.value;
+            if (!s || !s.page) continue;
+            const $p = cheerio.load(s.page.data);
             if (iframe) break;
             const h1 = $p("h1").first().text() || "";
             if (!/dialihkan\s+ke|nontondrama/i.test(h1)) continue;
@@ -1079,8 +1087,8 @@ async function resolveMoviePlayInner(slug, opts) {
         }
         for (let bi = 0; bi < settled.length; bi++) {
             const s = settled[bi];
-            if (s.status !== "fulfilled") continue;
-            const $p = s.value;
+            if (!s || !s.page) continue;
+            const $p = cheerio.load(s.page.data);
             if (!iframe) {
                 const src = $p("iframe#main-player").attr("src");
                 if (src && /\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(src)) iframe = src;
