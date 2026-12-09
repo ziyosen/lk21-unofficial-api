@@ -1041,7 +1041,14 @@ async function resolveMoviePlayInner(slug, opts) {
         const bases = [...movieBases(), process.env.LK21_BASE_SERIES].filter(Boolean);
         const baseTimeout = (base) => (base === process.env.LK21_BASE_SERIES ? SERIES_BASE_TIMEOUT_MS : BASE_TIMEOUT_MS);
         const settled = await Promise.all(bases.map(async (base) => {
-            const page = await raceMs(ambil(`${base}${slug}`), baseTimeout(base));
+            // Base gagal (403/challenge/timeout) = null, BUKAN reject — dulu
+            // raceMs hanya menangani timeout; rejection ambil() (mis. tv12
+            // "Semua jalur gagal (direct=403)" di egress Netlify) menembus
+            // Promise.all → seluruh /play 500 tanpa mencoba base lain &
+            // resolver byse (kasus unang-pasok-2026, 9 Des 2026).
+            let page = null;
+            try { page = await raceMs(ambil(`${base}${slug}`), baseTimeout(base)); }
+            catch (e) { page = null; }
             return { base, page };
         }));
         /* Redirect-stub (2 Des 2026): halaman tv12/<slug> untuk banyak judul
