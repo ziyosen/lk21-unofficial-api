@@ -59,7 +59,17 @@ async function getNontondramaListing(page = 1) {
     const settled = await Promise.allSettled(sumber.map(async (s) => {
         const resp = await ambil(s.url);
         const $ = cheerio.load(resp.data);
-        const { total_pages, movies } = parseListing($);
+        const { movies } = parseListing($);
+        /* Page lewat batas: upstream balas dump ratusan judul (bukan 404),
+           itu bukan halaman valid — anggap sumber habis. */
+        if (movies.length > 60) return { total_pages: 0, movies: [] };
+        /* total_pages dari link pagination (parseListing salah baca 137,
+           aslinya tv13=41 nontondrama=50). */
+        let total_pages = 0;
+        $('a[href*="/page/"]').each((i, el) => {
+            const mm = /\/page\/(\d+)/.exec($(el).attr("href") || "");
+            if (mm) total_pages = Math.max(total_pages, parseInt(mm[1], 10));
+        });
         return { total_pages, movies: tandaiSeries(movies, $) };
     }));
     const seen = new Set();
@@ -189,6 +199,17 @@ async function getNontondramaDetail(slug) {
    videonode existing di /series/:slug/stream (api.php -> playcdn verify).
    Dipisah jadi helper supaya route & pemetaan error bisa dipakai bareng.
    Mengembalikan { file, poster, title } atau melempar error. */
+
+/* videonode/playcdn dari VM flaky ("fetch failed" ~50%) — retry 3x. */
+async function fetchRetry(url, opts) {
+    let last;
+    for (let i = 0; i < 3; i++) {
+        try { return await fetch(url, opts); }
+        catch (e) { last = e; await new Promise(r => setTimeout(r, 400)); }
+    }
+    throw last;
+}
+
 async function nontondramaEpisodeHls(slug) {
     const resp = await ambil(`${NTD_BASE}${slug}`);
     const $ = cheerio.load(resp.data);
@@ -203,7 +224,7 @@ async function nontondramaEpisodeHls(slug) {
     const mm = /\/iframe3\/([a-z0-9]+)\/([A-Za-z0-9_-]+)/.exec(iframe);
     if (!mm) throw new Error("ID player videonode tidak terbaca: " + iframe);
     const [, host, id] = mm;
-    const embedRes = await fetch("https://videonode.de/api.php", {
+    const embedRes = await fetchRetry("https://videonode.de/api.php", {
         signal: AbortSignal.timeout(8000),
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded", "Referer": iframe, "User-Agent": "Mozilla/5.0" },
@@ -213,7 +234,7 @@ async function nontondramaEpisodeHls(slug) {
     const embed = embedJson.embedUrl;
     if (!embed) throw new Error("embedUrl videonode kosong");
     const slug2 = new URL(embed).pathname.split("/").filter(Boolean).pop();
-    const ver = await fetch("https://playcdn.de/verify/" + encodeURIComponent(slug2), {
+    const ver = await fetchRetry("https://playcdn.de/verify/" + encodeURIComponent(slug2), {
         signal: AbortSignal.timeout(8000),
         headers: { "Referer": embed, "User-Agent": "Mozilla/5.0" },
     });
