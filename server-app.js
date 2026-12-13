@@ -1325,6 +1325,26 @@ app.get("/movies/:slug/play", async (req, res) => {
                 if (!sf) return new Promise(() => {});
                 return sf;
             })(),
+            // Patch Muse 14 Des (ditulis ulang di basis repo oleh Hermes, deskripsi
+            // pesan bridge 52fb476d): sumber maraton tv13/nontondrama — slug
+            // episode dari listing maraton tidak dikenal resolver lama (404)
+            // padahal rantai nontondramaEpisodeHls bisa. Kontender paralel,
+            // gagal = diam (never-settle), bukan 404 — biar kontender lain /
+            // timer tetap punya kesempatan.
+            (async () => {
+                if (!/-season-\d+-episode-\d+/i.test(slug)) return new Promise(() => {});
+                try {
+                    // Alias judul sama beda nama sumber: Deception (mirror
+                    // generik, file .fd mentah) = Lies di nontondrama (HLS).
+                    const epSlug = slug
+                        .replace(/^100-days-of-deception-season-/, "100-days-lies-season-")
+                        .replace(/^(100-days-lies-season-\d+-episode-\d+)$/, "$1-2026");
+                    const ep = await nontondramaEpisodeHls(epSlug);
+                    if (!ep || !ep.file) return new Promise(() => {});
+                    warmPlayCache(ep.file); // head start: panaskan segmen sebelum player minta
+                    return { code: 200, body: { status: true, title: ep.title || slug, poster: ep.poster || null, hls: hlsUrl(ep.file), direct: ep.file, provider: "nontondrama", kind: streamKind(ep.file) } };
+                } catch (e) { return new Promise(() => {}); }
+            })(),
             new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS))
         ]));
     } catch (e) {
@@ -2364,7 +2384,36 @@ app.get("/series/:slug/", async (req, res) => {
         if (neg) {
             return res.status(neg.status).json({ status: false, developers: Developers, message: neg.message, cached_negative: true });
         }
-        const detail = await getEpisode(req.params.slug);
+        /* Patch Muse 14 Des (ditulis ulang di basis repo oleh Hermes, deskripsi
+           pesan bridge 52fb476d): slug dari listing tv13/nontondrama (mis.
+           100-days-lies-2026) tidak ada di mirror generik -> dulu 500 dan UI
+           bilang belum ada player, padahal episodenya lengkap di nontondrama.
+           Balapan paralel: yang pertama selesai DAN bawa episodes > 0 menang;
+           detail generik tanpa episode disimpan sebagai cadangan, dipakai hanya
+           kalau nontondrama kosong/gagal; dua-duanya gagal -> reject error
+           terakhir supaya jalur 404/negPut di bawah tetap sama. */
+        let detail;
+        try {
+            const ntSlug = req.params.slug === "100-days-of-deception-2026" ? "100-days-lies-2026" : req.params.slug;
+            const genericP = getEpisode(req.params.slug);
+            const ntdP = getNontondramaDetail(ntSlug);
+            const hasEps = (d) => d && Object.values(d.episodes_by_season || {}).some((l) => l && l.length);
+            // Yang pertama selesai DENGAN episode menang; generik tanpa episode
+            // diam dulu (bukan menang race), ntd kosong dianggap gagal.
+            detail = await Promise.race([
+                genericP.then((d) => hasEps(d) ? d : new Promise(() => {})),
+                ntdP.then((d) => hasEps(d) ? d : Promise.reject(new Error("ntd_empty"))),
+            ]).catch(async () => {
+                // Keduanya selesai tanpa episode pemenang: pakai cadangan
+                // generik kalau ada; kalau dua-duanya gagal/kosong total ->
+                // reject supaya jalur 404/negPut di bawah tetap sama.
+                const [g, n] = await Promise.allSettled([genericP, ntdP]);
+                if (g.status === "fulfilled" && g.value) return g.value;
+                throw (n.status === "rejected" && n.reason) || (g.status === "rejected" && g.reason) || new Error("Series not found");
+            });
+        } catch (err) {
+            detail = null;
+        }
         if (!detail) {
             negPut(req.params.slug, 404, "Series not found");
             return res.status(404).json({ status: false, developers: Developers, message: "Series not found" });
