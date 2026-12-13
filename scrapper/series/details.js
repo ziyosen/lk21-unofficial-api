@@ -31,8 +31,12 @@ async function getEpisode(idSeries) {
         );
         const title = $("h1.entry-title").first().text().trim()
             || $("h1").first().text().trim() || "N/A";
-        const image = $("meta[property=\"og:image\"]").attr("content")
-            || $("img[itemprop=\"image\"]").attr("src") || null;
+        // og:image bisa placeholder/absen di mirror lazy-load;
+        // poster asli di data-src img (13 Des 2026).
+        const ogImg = $("meta[property=\"og:image\"]").attr("content");
+        const detImg = $("img[itemprop=\"image\"]").first();
+        const image = [ogImg, detImg.attr("data-src"), detImg.attr("src")]
+            .find((u) => u && !u.startsWith("data:")) || null;
         let rating = $("span[itemprop=\"ratingValue\"]").first().text().trim() || "N/A";
         if (rating === "N/A") {
             const rtxt = $(".gmr-rating-item").first().text().trim();

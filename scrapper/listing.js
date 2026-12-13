@@ -1,6 +1,16 @@
 const cheerio = require("cheerio");
 const { cleanTitle } = require("./title");
 
+//   data-srcset (13 Des 2026, poster series+maraton drakor hilang).
+//   Ambil kandidat pertama yang bukan data-URI.
+function imgUrl(img) {
+    const srcset = (img.attr("data-srcset") || img.attr("srcset") || "").split(",")[0].trim().split(/\s+/)[0];
+    for (const u of [img.attr("data-src"), img.attr("src"), srcset]) {
+        if (u && !u.startsWith("data:")) return u;
+    }
+    return "N/A";
+}
+
 /* Parser listing film generik — dipakai latest/bygenre/byyears/bycountry.
    Mendukung tiga tema:
    A) tema lama: <article> dgn h3.poster-title, span[itemprop="ratingValue"],
@@ -25,7 +35,11 @@ function parseListing($) {
     const movies = [];
     $("article").each((i, el) => {
         const elx = $(el);
-        const images = elx.find("img").attr("src") || elx.find("source[type=image/jpeg]").attr("srcset") || "N/A";
+        let images = imgUrl(elx.find("img").first());
+        if (images === "N/A") {
+            const ss = (elx.find("source[type=image/jpeg]").attr("srcset") || "").split(",")[0].trim().split(/\s+/)[0];
+            if (ss && !ss.startsWith("data:")) images = ss;
+        }
         const title = elx.find("h3.poster-title").text().trim()
             || elx.find("figcaption h3").text().trim()
             || elx.find("h2.grid-title span").text().trim()
@@ -85,7 +99,7 @@ function parseListing($) {
                 || elx.find("h2 a, h2, .entry-title a").first().text().trim()
                 || "N/A";
             const img = elx.find("img").first();
-            const images = img.attr("src") || img.attr("data-src") || "N/A";
+            const images = imgUrl(img);
             const rtxt = elx.find(".gmr-rating-item").text().trim();
             const rm = rtxt.match(/[\d.]+/);
             const rating = rm ? rm[0] : "N/A";
