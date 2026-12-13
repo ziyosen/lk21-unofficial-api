@@ -39,7 +39,10 @@ const {
     getSeriesByYears,
     streamSeries,
     getEpisode,
-    latestSeries
+    latestSeries,
+    getNontondramaListing,
+    getNontondramaDetail,
+    nontondramaEpisodeHls
 
  } = require("./scrapper/series");
 const app = express();
@@ -2051,6 +2054,62 @@ app.get("/movies/country/:country", async (req, res) => {
         res.json({ status: true, developers: Developers, current_page: page, total_pages, results: movies });
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
+    }
+});
+
+/* Sumber baru 13 Des 2026 (perintah Bos): tv13 (maraton drakor) +
+   tv1.nontondrama.vip (asian) — listing gabungan, detail, dan play episode.
+   Detail episode memakai rantai videonode/playcdn existing. */
+app.get("/series/maraton-drakor", async (req, res) => {
+    try {
+        const page = parseInt(req.query.page) || 1;
+        const ck = "nd-maraton:" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const { total_pages, series } = await getNontondramaListing(page);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        __cacheSet(ck, out);
+        res.json(out);
+    } catch (err) {
+        res.status(500).json({ status: false, developers: Developers, message: err.message });
+    }
+});
+
+// Detail sumber baru: slug tv13 302-redirect ke nontondrama, jadi detail
+// langsung diambil di tv1.nontondrama.vip (getNontondramaDetail).
+app.get("/series/nontondrama/:slug/", async (req, res) => {
+    try {
+        const slug = req.params.slug;
+        if (!global.__zonaNdCache) global.__zonaNdCache = new Map();
+        const cached = global.__zonaNdCache.get(slug);
+        if (cached && Date.now() - cached.ts < 30 * 60 * 1000 && !req.query.fresh) {
+            return res.json({ status: true, developers: Developers, result: cached.data, cached: true });
+        }
+        const detail = await getNontondramaDetail(slug);
+        global.__zonaNdCache.set(slug, { ts: Date.now(), data: detail });
+        res.json({ status: true, developers: Developers, result: detail });
+    } catch (err) {
+        res.status(404).json({ status: false, developers: Developers, message: err.message });
+    }
+});
+
+// Player episode sumber baru: iframe videonode di halaman episode
+// tv1.nontondrama.vip -> api.php -> playcdn verify (rantai existing).
+app.get("/series/nontondrama/:slug/stream", async (req, res) => {
+    try {
+        const slug = req.params.slug;
+        const mm = /-season-(\d+)-episode-(\d+)(?:-(\d{4}))?$/i.exec(slug);
+        if (!mm) return res.status(400).json({ status: false, developers: Developers, message: "Slug harus slug episode (…-season-N-episode-M-YYYY)" });
+        const ep = await nontondramaEpisodeHls(slug);
+        warmPlayCache(ep.file);
+        res.json({ status: true, developers: Developers, result: {
+            slug, season: parseInt(mm[1], 10), episode: parseInt(mm[2], 10),
+            title: ep.title || slug, poster: ep.poster || null,
+            hls: hlsUrl(ep.file), direct: ep.file, kind: streamKind(ep.file),
+            source: "nontondrama"
+        }});
+    } catch (err) {
+        res.status(404).json({ status: false, developers: Developers, message: err.message });
     }
 });
 

@@ -8,5 +8,8 @@ module.exports = {
     getSeriesByYears: require("./byyears").getSeriesByYears,
     streamSeries: require("./stream").streamSeries,
     getEpisode: require("./details").getEpisode,
-    latestSeries: require("./latest").latestSeries
+    latestSeries: require("./latest").latestSeries,
+    getNontondramaListing: require("./nontondrama").getNontondramaListing,
+    getNontondramaDetail: require("./nontondrama").getNontondramaDetail,
+    nontondramaEpisodeHls: require("./nontondrama").nontondramaEpisodeHls
 }
