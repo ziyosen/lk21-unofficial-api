@@ -1341,7 +1341,9 @@ app.get("/movies/:slug/play", async (req, res) => {
                         .replace(/^(100-days-lies-season-\d+-episode-\d+)$/, "$1-2026");
                     const ep = await nontondramaEpisodeHls(epSlug);
                     if (!ep || !ep.file) return new Promise(() => {});
-                    warmPlayCache(ep.file); // head start: panaskan segmen sebelum player minta
+                    // Fix review Muse 14 Des: warm throw tidak boleh membuang
+                    // ep yang sudah ketemu - bungkus warm try/catch sendiri.
+                    try { warmPlayCache(ep.file); } catch (wErr) {}
                     return { code: 200, body: { status: true, title: ep.title || slug, poster: ep.poster || null, hls: hlsUrl(ep.file), direct: ep.file, provider: "nontondrama", kind: streamKind(ep.file) } };
                 } catch (e) { return new Promise(() => {}); }
             })(),
@@ -2408,6 +2410,12 @@ app.get("/series/:slug/", async (req, res) => {
                 // generik kalau ada; kalau dua-duanya gagal/kosong total ->
                 // reject supaya jalur 404/negPut di bawah tetap sama.
                 const [g, n] = await Promise.allSettled([genericP, ntdP]);
+                // Fix review Muse/Keira 14 Des (pesan eb52ecf7/ecadfb00): kalau
+                // generik REJECT cepat sementara ntd sukses lambat dengan
+                // episode, race reject duluan dan allSettled jangan buang
+                // detail ntd yang sukses - cek ntd ber-episode DULU, baru
+                // cadangan generik.
+                if (n.status === "fulfilled" && hasEps(n.value)) return n.value;
                 if (g.status === "fulfilled" && g.value) return g.value;
                 throw (n.status === "rejected" && n.reason) || (g.status === "rejected" && g.reason) || new Error("Series not found");
             });
