@@ -2356,6 +2356,9 @@ app.get("/series/:slug/stream", async (req, res) => {
    15 mnt — pola sama dengan playNegTimeoutCache di /play (20 mnt).
    ?fresh=1 melewati neg cache untuk cek manual. Cap 2000 entri (FIFO). */
 function negPut(key, status, message) {
+    // Patch 14 Des (usulan Muse): error >=500 (timeout transient) tidak masuk
+    // neg cache — bukan bukti mati permanen, jangan biarkan klik ulang 15 mnt.
+    if (status >= 500) return;
     if (!global.__zonaSeriesNeg) global.__zonaSeriesNeg = new Map();
     if (global.__zonaSeriesNeg.size > 2000) global.__zonaSeriesNeg.delete(global.__zonaSeriesNeg.keys().next().value);
     global.__zonaSeriesNeg.set(key, { ts: Date.now(), status, message });
