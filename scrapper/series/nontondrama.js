@@ -23,6 +23,15 @@ const { parseListing } = require("../listing");
 
 const TV13_BASE = String(process.env.LK21_BASE_TV13 || "https://tv13.lk21official.cc").replace(/\/?$/, "/");
 const NTD_BASE = String(process.env.LK21_BASE_NONTONDRAMA || "https://tv1.nontondrama.vip").replace(/\/?$/, "/");
+/* tv12.lk21official.cc (perintah Bos 15 Des 2026): host yang sama dengan
+   tv13 (root tv12 302 -> tv13/404.html, listing maraton tema identik).
+   Direct/proxy dari VM kena CF 403 dan relay Railway belum mengizinkan
+   prefix tv12, jadi sumber ini OPT-IN: hanya aktif bila LK21_BASE_TV12
+   diset (mis. http://127.0.0.1:18091/tv12/ setelah allowlist relay
+   ditambah). Tanpa env, listing tidak menanggung timeout tv12. */
+const TV12_BASE = process.env.LK21_BASE_TV12
+    ? String(process.env.LK21_BASE_TV12).replace(/\/?$/, "/")
+    : null;
 const MARATON_PATH = process.env.TV13_MARATON_PATH || "maraton-drakor";
 const ASIAN_PATH = process.env.NTD_ASIAN_PATH || "series/asian";
 const EPS_RE = /-season-(\d+)-episode-(\d+)(?:-(\d{4}))?$/i;
@@ -56,6 +65,7 @@ async function getNontondramaListing(page = 1) {
         { nama: "tv13", url: urlFor(TV13_BASE, MARATON_PATH) },
         { nama: "nontondrama", url: urlFor(NTD_BASE, ASIAN_PATH) },
     ];
+    if (TV12_BASE) sumber.push({ nama: "tv12", url: urlFor(TV12_BASE, MARATON_PATH) });
     const settled = await Promise.allSettled(sumber.map(async (s) => {
         const resp = await ambil(s.url);
         const $ = cheerio.load(resp.data);
@@ -243,4 +253,4 @@ async function nontondramaEpisodeHls(slug) {
     return { file: verJson.fileUrl, poster: verJson.poster || null, title: verJson.title || slug };
 }
 
-module.exports = { getNontondramaListing, getNontondramaDetail, nontondramaEpisodeHls, TV13_BASE, NTD_BASE };
+module.exports = { getNontondramaListing, getNontondramaDetail, nontondramaEpisodeHls, TV13_BASE, NTD_BASE, TV12_BASE };
