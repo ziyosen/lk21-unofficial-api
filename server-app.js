@@ -584,7 +584,39 @@ function playCacheSet(slug, out) {
     if (!out || out.code !== 200) return;
     if (playCache.size >= PLAY_CACHE_MAX) { const k = playCache.keys().next().value; playCache.delete(k); }
     playCache.set(slug, { out: out, ts: Date.now() });
+    playCacheDirty = true;
 }
+// Persistent cache file (Tahap 2, 17 Des 2026): RAM tetap utama, flush
+// debounced 4 dtk, atomic tmp+rename, SIGTERM/SIGINT flush paksa.
+// Path via env PLAY_CACHE_FILE (nanti arahkan ke Railway Volume).
+const PLAY_CACHE_FILE = process.env.PLAY_CACHE_FILE || "/data/zona-cache/play-cache.json";
+let playCacheDirty = false;
+function playCacheFlush() {
+    if (!playCacheDirty) return;
+    playCacheDirty = false;
+    try {
+        const f = require("fs"), path = require("path");
+        f.mkdirSync(path.dirname(PLAY_CACHE_FILE), { recursive: true });
+        const tmp = PLAY_CACHE_FILE + ".tmp";
+        f.writeFileSync(tmp, JSON.stringify([...playCache.entries()]));
+        f.renameSync(tmp, PLAY_CACHE_FILE);
+    } catch (e) { /* cache file gagal tidak boleh ganggu playback */ }
+}
+setInterval(playCacheFlush, 4000).unref();
+process.on("SIGTERM", () => { playCacheFlush(); process.exit(0); });
+process.on("SIGINT", () => { playCacheFlush(); process.exit(0); });
+(function playCacheLoad() {
+    try {
+        const f = require("fs");
+        if (!f.existsSync(PLAY_CACHE_FILE)) return;
+        const entries = JSON.parse(f.readFileSync(PLAY_CACHE_FILE, "utf8"));
+        const now = Date.now();
+        for (const [slug, e] of entries) {
+            if (e && e.out && now - e.ts <= PLAY_CACHE_TTL_MS + PLAY_STALE_MS) playCache.set(slug, e);
+        }
+        console.log("[play-cache] loaded", playCache.size, "entries from disk");
+    } catch (e) { /* file rusak: mulai dingin saja */ }
+})();
 
 // Blacklist slug stream-kosong (2 Des 2026, usulan Muse): film yang resolver-nya
 // beneran tidak punya player (mis. ip-cyber-sosahan, pablo) di-resolve ulang tiap
