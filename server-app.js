@@ -591,15 +591,19 @@ function playCacheSet(slug, out) {
 // Path via env PLAY_CACHE_FILE (nanti arahkan ke Railway Volume).
 const PLAY_CACHE_FILE = process.env.PLAY_CACHE_FILE || "/data/zona-cache/play-cache.json";
 let playCacheDirty = false;
+let playCacheFlushSeq = 0;
 function playCacheFlush() {
     if (!playCacheDirty) return;
     playCacheDirty = false;
     try {
         const f = require("fs"), path = require("path");
         f.mkdirSync(path.dirname(PLAY_CACHE_FILE), { recursive: true });
-        const tmp = PLAY_CACHE_FILE + ".tmp";
-        f.writeFileSync(tmp, JSON.stringify([...playCache.entries()]));
+        const tmp = PLAY_CACHE_FILE + ".tmp." + process.pid + "." + (++playCacheFlushSeq);
+        const fd = f.openSync(tmp, "w");
+        f.writeFileSync(fd, JSON.stringify([...playCache.entries()]));
+        f.fsyncSync(fd); f.closeSync(fd);
         f.renameSync(tmp, PLAY_CACHE_FILE);
+        try { const dfd = f.openSync(path.dirname(PLAY_CACHE_FILE), "r"); f.fsyncSync(dfd); f.closeSync(dfd); } catch (e) {}
     } catch (e) { /* cache file gagal tidak boleh ganggu playback */ }
 }
 setInterval(playCacheFlush, 4000).unref();
