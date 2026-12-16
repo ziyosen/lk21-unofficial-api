@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src * data: blob:; media-src 'self' blob: https:; connect-src 'self' https:; frame-src 'none'; object-src 'none'; base-uri 'self'">
   <title>Zona Cinema — Nonton Film & Series Sub Indo</title>
-<meta name="theme-color" content="#0b0b0f">
+<meta name="theme-color" content="#000000">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <style>
 :root{
-  --bg:#0b0b0f; --bg2:#141419; --card:#1a1a21; --card2:#20202a;
-  --bord:rgba(255,255,255,.08); --text:#f5f5f7; --mut:#9a9aa8;
-  --acc:#f97316; --acc2:#ef4444; --gold:#fbbf24;
-  --grad:linear-gradient(135deg,#f97316,#ef4444);
+  --bg:#000000; --bg2:#0c0c0d; --card:#101014; --card2:#18181f;
+  --bord:rgba(255,255,255,.09); --text:#f8fafc; --mut:#94a3b8;
+  --acc:#e11d48; --acc2:#f43f5e; --gold:#fbbf24;
+  --grad:linear-gradient(135deg,#e11d48,#f43f5e);
   --sh:0 18px 44px rgba(0,0,0,.55);
 }
 *{margin:0;padding:0;box-sizing:border-box}
@@ -64,7 +64,7 @@ nav.solid{background:linear-gradient(180deg,rgba(11,11,15,.98),rgba(11,11,15,.92
 .hero-bg{position:absolute;inset:0;z-index:0}
 .hero-bg img{width:100%;height:100%;object-fit:cover;filter:blur(10px) brightness(.7) saturate(1.3);transform:scale(1.14)}
 .hero-vig{position:absolute;inset:0;z-index:1;background:
-  radial-gradient(120% 90% at 70% 10%,rgba(249,115,22,.10),transparent 55%),
+  radial-gradient(120% 90% at 70% 10%,rgba(225,29,72,.12),transparent 55%),
   linear-gradient(90deg,rgba(11,11,15,.97) 0%,rgba(11,11,15,.85) 38%,rgba(11,11,15,.3) 68%,rgba(11,11,15,.8) 100%),
   linear-gradient(0deg,var(--bg) 2%,transparent 45%)}
 .hero-in{position:relative;z-index:2;max-width:1500px;margin:0 auto;width:100%;padding:0 22px 150px;display:flex;align-items:flex-end;gap:34px}
@@ -243,8 +243,8 @@ footer b{color:var(--acc);font-weight:800}
 .detailbody h2{font-size:26px;font-weight:900;letter-spacing:-.6px;margin-bottom:8px;line-height:1.15}
 .dmeta{display:flex;gap:9px;flex-wrap:wrap;align-items:center;font-size:13.5px;color:#d5d5de;font-weight:600;margin-bottom:12px}
 .dmeta .sep{color:#5c5c69}
-.tagbtn{background:rgba(249,115,22,.13);border:1px solid rgba(249,115,22,.35);color:#ffb38a;border-radius:6px;padding:4px 11px;font-size:12px;font-weight:700}
-.tagbtn:hover{background:rgba(249,115,22,.25);color:#fff}
+.tagbtn{background:rgba(225,29,72,.13);border:1px solid rgba(225,29,72,.4);color:#fda4af;border-radius:6px;padding:4px 11px;font-size:12px;font-weight:700}
+.tagbtn:hover{background:rgba(225,29,72,.28);color:#fff}
 .actrow{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 20px}
 .btn-dl{background:var(--grad);color:#fff;font-weight:800;font-size:14px;padding:12px 20px;border-radius:9px;display:inline-flex;gap:8px;align-items:center}
 .btn-act{background:#2b3440;color:#fff;font-weight:700;font-size:14px;padding:12px 20px;border-radius:9px;display:inline-flex;gap:8px;align-items:center;border:1px solid rgba(255,255,255,.1)}
@@ -271,6 +271,23 @@ footer b{color:var(--acc);font-weight:800}
 .mclose svg{width:17px;height:17px}
 .toast{position:sticky;bottom:86px;z-index:5;display:none;background:#1d2b1d;border:1px solid #22c55e;color:#bbf7d0;border-radius:9px;padding:10px 14px;font-size:13px;font-weight:700;margin-top:12px}
 .toast.show{display:block}
+
+/* ===== PAGINATION v2 (17 Des 2026) ===== */
+.pager{flex-wrap:wrap;gap:7px;padding:22px 14px 64px}
+.pager .pg{min-width:44px;min-height:44px;padding:10px 13px}
+.pager .pg.on{background:var(--grad);border-color:transparent;color:#fff}
+.pager .pgdots{color:var(--mut);font-weight:800;padding:0 2px}
+.pager .pgjump{display:inline-flex;gap:7px;align-items:center;margin-left:6px}
+.pager .pgjump input{width:76px;min-height:44px;background:var(--card);border:1px solid var(--bord);border-radius:9px;color:#fff;padding:10px;font:inherit;font-weight:700;text-align:center}
+.pager .pgjump input:focus{outline:2px solid var(--acc);outline-offset:1px}
+.pager .pginfo{width:100%;text-align:center;color:var(--mut);font-size:12.5px;font-weight:600}
+.subpager{display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;padding:4px 14px 8px}
+.subpager button{background:var(--card);border:1px solid var(--bord);color:#fff;border-radius:999px;min-height:44px;padding:9px 18px;font-weight:700;font-size:13px}
+.subpager button:hover:not(:disabled){border-color:var(--acc)}
+.subpager button:disabled{opacity:.3}
+.subpager span{color:var(--mut);font-size:12.5px;font-weight:700}
+.grid .mcard{content-visibility:auto;contain-intrinsic-size:150px 300px}
+@media(max-width:620px){.pager .pg{min-width:40px;padding:9px 10px}}
 </style>
 </head>
 <body>
@@ -371,7 +388,7 @@ function card(m,rank){
    UNGGULAN dipetakan ke katalog series drama dan UPDATE ke series tahun berjalan (2026). */
 const ROWS = [
   {title:'Film Terbaru',    base:'/movies/latest'},
-  {title:'Maraton Drakor',  base:'/series/country/south-korea'},
+  {title:'Maraton Drakor',  base:'/series/maraton-drakor'},
   {title:'SERIES UNGGULAN', base:'/series/genre/drama', rank:true},
   {title:'SERIES UPDATE',   base:'/series/year/2026'},
   {title:'Romance Terbaru', base:'/movies/genre/romance'},
@@ -441,7 +458,7 @@ function buildRows(){
     try{
       const d=await jget(r.base+'?page=1');
       const el=document.getElementById('row-'+i);
-      if(el) el.innerHTML=(d.results||[]).map((m,j)=>card(m,r.rank?j+1:0)).join('');
+      if(el) el.innerHTML=(d.results||[]).slice(0,24).map((m,j)=>card(m,r.rank?j+1:0)).join('');
     }catch(e){
       const el=document.getElementById('row-'+i);
       if(el) el.innerHTML=`<div style="color:#6a6a78;font-size:13px;padding:20px 4px">Gagal memuat (${esc(e.message)})</div>`;
@@ -450,28 +467,73 @@ function buildRows(){
 }
 function scrollRow(i,dir){const el=document.getElementById('row-'+i);if(el)el.scrollBy({left:dir*(el.clientWidth*0.8),behavior:'smooth'})}
 
-/* ================= CATEGORY GRID ================= */
+/* ================= CATEGORY GRID =================
+   Pagination v2 (17 Des 2026, arahan Bos): API total_pages bisa ribuan dan
+   hasil per page ratusan. UI menampilkan pager penuh (1..20+ dengan
+   ellipsis, prev/next, lompat page) dan render lokal maks 48 kartu per
+   sub-page supaya DOM ringan. */
+const PAGE_RENDER=48;
+let catCache={key:'',results:[],total:1};
+function pagerHTML(page,tp){
+  if(tp<=1) return '';
+  // Tampilkan jendela 20 nomor page (arahan Bos: jangan stuck 1-2),
+  // geser mengikuti page aktif + selalu sertakan page terakhir.
+  const W=20;
+  let lo=Math.max(1,Math.min(page-9,tp-W+1)); if(tp<=W) lo=1;
+  const win=new Set([tp]);
+  for(let i=lo;i<Math.min(tp,lo+W-1);i++) win.add(i);
+  const nums=[...win].sort((a,b)=>a-b);
+  let btns='',prev=0;
+  for(const n of nums){
+    if(prev&&n-prev>1) btns+='<span class="pgdots" aria-hidden="true">…</span>';
+    btns+=`<button class="pg${n===page?' on':''}" ${n===page?'aria-current="page"':''} onclick="goCatPageTo(${n})" aria-label="Halaman ${n}">${n}</button>`;
+    prev=n;
+  }
+  return `<nav class="pager" aria-label="Pagination">
+    <button class="pg" ${page<=1?'disabled':''} onclick="goCatPageTo(${page-1})" aria-label="Halaman sebelumnya">‹</button>
+    ${btns}
+    <button class="pg" ${page>=tp?'disabled':''} onclick="goCatPageTo(${page+1})" aria-label="Halaman berikutnya">›</button>
+    <span class="pgjump"><input id="pgJump" type="number" min="1" max="${tp}" placeholder="Page" aria-label="Lompat ke halaman" onkeydown="if(event.key==='Enter')goCatJump()"><button class="pg" onclick="goCatJump()">Lompat</button></span>
+    <span class="pginfo">Halaman ${page} dari ${tp}</span>
+  </nav>`;
+}
+function renderCatGrid(){
+  const {results:r,total:tp}=catCache;
+  const subTotal=Math.max(1,Math.ceil(r.length/PAGE_RENDER));
+  curState.sub=Math.min(Math.max(1,curState.sub||1),subTotal);
+  const slice=r.slice((curState.sub-1)*PAGE_RENDER,curState.sub*PAGE_RENDER);
+  const g=document.getElementById('catGrid'), sp=document.getElementById('subPager');
+  if(g) g.innerHTML=slice.length?slice.map(m=>card(m)).join(''):'<div class="empty">Belum ada data</div>';
+  if(sp) sp.innerHTML=subTotal>1?`<div class="subpager"><button ${curState.sub<=1?'disabled':''} onclick="goCatSub(-1)">‹ Bagian sebelumnya</button><span>Bagian ${curState.sub} / ${subTotal} · ${r.length} judul di halaman ini</span><button ${curState.sub>=subTotal?'disabled':''} onclick="goCatSub(1)">Bagian berikutnya ›</button></div>`:'';
+}
+function goCatSub(d){curState.sub=(curState.sub||1)+d;renderCatGrid();window.scrollTo({top:0,behavior:'smooth'})}
+function goCatJump(){
+  const el=document.getElementById('pgJump'); if(!el) return;
+  const n=parseInt(el.value,10); if(!isFinite(n)) return;
+  goCatPageTo(Math.min(Math.max(1,n),catCache.total||1));
+}
+function goCatPageTo(page){
+  if(curState.kind!=='cat') return;
+  goCat(curState.url,curState.title,Math.max(1,page));
+}
 async function goCat(url,title,page){
-  curState={kind:'cat',url,title,page:page||1};
+  curState={kind:'cat',url,title,page:page||1,sub:1};
   setNav(null);
   const v=document.getElementById('view');
   window.scrollTo({top:0});
   v.innerHTML=`<div class="pagehead"><h1>${esc(title)}</h1><p>Memuat...</p></div><div class="grid">${Array.from({length:12}).map(()=>'<div class="sk" style="aspect-ratio:2/3"></div>').join('')}</div>`;
   try{
     const d=await jget(url+`${url.includes('?')?'&':'?'}page=${curState.page}`);
-    const r=d.results||[]; const tp=d.total_pages||1;
-    v.innerHTML=`<div class="pagehead"><h1>${esc(title)}</h1><p>${tp>1?`Halaman ${curState.page} dari ${tp}`:'Katalog'}</p></div>
-      <div class="grid">${r.length?r.map(m=>card(m)).join(''):'<div class="empty">Belum ada data</div>'}</div>
-      ${tp>1?`<div class="pager"><button ${curState.page<=1?'disabled':''} onclick="goCatPage(-1)">‹ Sebelumnya</button><span>${curState.page} / ${tp}</span><button ${curState.page>=tp?'disabled':''} onclick="goCatPage(1)">Berikutnya ›</button></div>`:''}`;
+    catCache={key:url+'|'+curState.page,results:d.results||[],total:d.total_pages||1};
+    v.innerHTML=`<div class="pagehead"><h1>${esc(title)}</h1><p>${catCache.total>1?`Halaman ${curState.page} dari ${catCache.total}`:'Katalog'} · ${catCache.results.length} judul</p></div>
+      <div class="grid" id="catGrid"></div><div id="subPager"></div>
+      ${pagerHTML(curState.page,catCache.total)}`;
+    renderCatGrid();
   }catch(e){
     v.innerHTML=`<div class="pagehead"><h1>${esc(title)}</h1><p>Gagal: ${esc(e.message)}</p></div>`;
   }
 }
-
-function goCatPage(delta){
-  if(curState.kind!=='cat') return;
-  goCat(curState.url, curState.title, Math.max(1,(curState.page||1)+delta));
-}
+function goCatPage(delta){ goCatPageTo((curState.page||1)+delta); }
 
 /* ================= BOTTOM NAVIGATION ================= */
 function setBottom(id){
@@ -535,8 +597,8 @@ document.getElementById('q').addEventListener('input',e=>{
     el.innerHTML=`<div class="pagehead" style="padding-top:112px"><h1>Hasil: "${esc(v)}"</h1><p>Mencari...</p></div><div class="grid">${Array.from({length:8}).map(()=>'<div class="sk" style="aspect-ratio:2/3"></div>').join('')}</div>`;
     jget(`/search?s=${encodeURIComponent(v)}&page=1`).then(d=>{
       const r=d.results||[];
-      el.innerHTML=`<div class="pagehead"><h1>Hasil: "${esc(v)}"</h1><p>${r.length} judul ditemukan</p></div>
-        <div class="grid">${r.length?r.map(m=>card(m)).join(''):''}</div>${r.length?'':'<div class="empty">Tidak ada hasil</div>'}`;
+      el.innerHTML=`<div class="pagehead"><h1>Hasil: "${esc(v)}"</h1><p>${r.length} judul ditemukan${r.length>48?' · menampilkan 48 pertama, persempit kata kunci untuk hasil lain':''}</p></div>
+        <div class="grid">${r.length?r.slice(0,48).map(m=>card(m)).join(''):''}</div>${r.length?'':'<div class="empty">Tidak ada hasil</div>'}`;
     }).catch(err=>{el.innerHTML=`<div class="pagehead"><h1>Hasil: "${esc(v)}"</h1><p>Gagal: ${esc(err.message)}</p></div>`});
   },520);
 });
@@ -895,6 +957,13 @@ window.addEventListener('scroll',()=>{
 /* ================= INIT ================= */
 document.getElementById('navlinks').innerHTML=NAV.map(n=>`<span data-n="${n.id}" onclick="go('${n.id}')">${n.label}</span>`).join('');
 go('home');
+/* Hash routing: link #slug (dari Share) langsung membuka detail judul itu. */
+function openFromHash(){
+  const slug=decodeURIComponent((location.hash||'').replace(/^#/,'')).trim();
+  if(slug && /^[a-z0-9][a-z0-9-]*$/i.test(slug)) openDetail(slug);
+}
+window.addEventListener('hashchange',openFromHash);
+if(location.hash) setTimeout(openFromHash,600);
 /* ================= HERO ROTATION (safe: hidden tab / reduced-motion / modal) ================= */
 function setHero(i){
   heroI=i; const m=heroList[heroI%heroList.length]; if(!m)return;
