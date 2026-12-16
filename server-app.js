@@ -550,11 +550,35 @@ const playSemaphore = new PlaySemaphore(PLAY_SEMAPHORE_MAX, PLAY_SEMAPHORE_QUEUE
 const PLAY_CACHE_TTL_MS = 120 * 60 * 1000;
 const PLAY_CACHE_MAX = 4000;
 const playCache = new Map(); // slug -> { out, ts }
+const PLAY_STALE_MS = 3 * 3600 * 1000; // jendela stale SWR setelah TTL
 function playCacheGet(slug) {
     const e = playCache.get(slug);
     if (!e) return null;
-    if (Date.now() - e.ts > PLAY_CACHE_TTL_MS) { playCache.delete(slug); return null; }
+    if (Date.now() - e.ts > PLAY_CACHE_TTL_MS) return null;
     return e.out;
+}
+function playCacheStale(slug) {
+    const e = playCache.get(slug);
+    if (!e) return null;
+    const age = Date.now() - e.ts;
+    if (age <= PLAY_CACHE_TTL_MS || age > PLAY_CACHE_TTL_MS + PLAY_STALE_MS) return null;
+    return e.out;
+}
+// SWR + singleflight (17 Des 2026): refresh background maks 2 bersamaan,
+// tidak memakai slot semaphore utama; gagal refresh tidak menimpa stale.
+const playInflight = new Map();
+let swrRunning = 0;
+function swrRefresh(slug) {
+    if (playInflight.has(slug) || swrRunning >= 2) return;
+    swrRunning++;
+    const job = (async () => {
+        try {
+            const out = await resolveMoviePlay(slug, { deadlineAt: Date.now() + PLAY_DEADLINE_MS });
+            if (out && out.code === 200) playCacheSet(slug, out);
+        } catch (e) { /* stale tetap dipakai */ }
+        finally { swrRunning--; playInflight.delete(slug); }
+    })();
+    playInflight.set(slug, job);
 }
 function playCacheSet(slug, out) {
     if (!out || out.code !== 200) return;
@@ -1290,6 +1314,8 @@ app.get("/movies/:slug/play", async (req, res) => {
             playLog("cache_hit", slug);
             return res.status(hit.code).json(hit.body);
         }
+        const stale = playCacheStale(slug);
+        if (stale) { swrRefresh(slug); playLog("cache_stale_swr", slug); return res.status(stale.code).json(stale.body); }
         // Blacklist stream-kosong (usulan Muse): 404 cepat tanpa resolve ulang.
         if (playNegGet(slug)) {
             playLog("blacklist_hit", slug);
@@ -1315,7 +1341,8 @@ app.get("/movies/:slug/play", async (req, res) => {
     const deadlineAt = t0 + (isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS);
     let out;
     try {
-        out = await playSemaphore.run(() => Promise.race([
+        if (playInflight.has(slug)) { out = await playInflight.get(slug); if (out && out.code) return res.status(out.code).json(out.body); }
+        const resolveJob = (async () => playSemaphore.run(() => Promise.race([
             resolveMoviePlay(slug, { deadlineAt }),
             // v4 (b): seriesFallbackPlay dijalankan PARALEL sejak awal (bukan
             // menunggu resolver embed utama gagal) — resolver utama biasanya
@@ -1356,7 +1383,9 @@ app.get("/movies/:slug/play", async (req, res) => {
                 } catch (e) { return new Promise(() => {}); }
             })(),
             new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS))
-        ]));
+        ])))();
+        playInflight.set(slug, resolveJob);
+        try { out = await resolveJob; } finally { playInflight.delete(slug); }
     } catch (e) {
         if (e && (e.code === "PLAY_SEMAPHORE_TIMEOUT" || e.code === "PLAY_SEMAPHORE_QUEUE_FULL")) {
             playLog("shed", slug, "reason=" + e.code + " waitMs=" + (e.waitMs || 0) + " stats=" + JSON.stringify(playSemaphore.stats()));
