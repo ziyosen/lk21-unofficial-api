@@ -1415,9 +1415,17 @@ app.get("/movies/:slug/play", async (req, res) => {
 // 97bf1.com, ...) sehingga tak bisa whitelist statis. Hanya host yang
 // server sendiri dapat dari vidara.to yang masuk; kedaluwarsa 8 jam.
 const dynamicHosts = new Map();
+function isPrivateHost(h) {
+    h = String(h || "").toLowerCase();
+    return h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")
+        || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)
+        || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^169\.254\./.test(h)
+        || h === "::1" || h.startsWith("[::1") || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd");
+}
 function allowDynamicHost(fileUrl) {
     try {
         const h = new URL(fileUrl).hostname;
+        if (isPrivateHost(h)) return;
         dynamicHosts.set(h, Date.now() + 8 * 3600 * 1000);
     } catch (e) {}
 }
@@ -1431,7 +1439,7 @@ function dynamicHostAllowed(h) {
 // Proxy HLS: rewrite playlist agar segmen lewat kita juga
 const rlMap = new Map(); // ip -> {count, reset}
 function rateLimit(req, res, max, windowMs) {
-    const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+    const ip = (req.headers["cf-connecting-ip"] || req.socket.remoteAddress || "").split(",")[0].trim();
     const now = Date.now();
     let e = rlMap.get(ip);
     if (!e || now > e.reset) { e = { count: 0, reset: now + windowMs }; rlMap.set(ip, e); }
