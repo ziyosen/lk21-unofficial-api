@@ -583,7 +583,7 @@ function swrRefresh(slug) {
 function playCacheSet(slug, out) {
     if (!out || out.code !== 200) return;
     if (playCache.size >= PLAY_CACHE_MAX) { const k = playCache.keys().next().value; playCache.delete(k); }
-    playCache.set(slug, { out: out, ts: Date.now() });
+    playCache.set(slug, { out: out, ts: Date.now() - Math.floor(Math.random() * 0.2 * PLAY_CACHE_TTL_MS) });
     playCacheDirty = true;
 }
 // Persistent cache file (Tahap 2, 17 Des 2026): RAM tetap utama, flush
@@ -604,7 +604,7 @@ function playCacheFlush() {
         f.fsyncSync(fd); f.closeSync(fd);
         f.renameSync(tmp, PLAY_CACHE_FILE);
         try { const dfd = f.openSync(path.dirname(PLAY_CACHE_FILE), "r"); f.fsyncSync(dfd); f.closeSync(dfd); } catch (e) {}
-    } catch (e) { /* cache file gagal tidak boleh ganggu playback */ }
+    } catch (e) { try { require("fs").unlinkSync(PLAY_CACHE_FILE + ".tmp." + process.pid + "." + playCacheFlushSeq); } catch (e2) {} }
 }
 setInterval(playCacheFlush, 4000).unref();
 process.on("SIGTERM", () => { playCacheFlush(); process.exit(0); });
