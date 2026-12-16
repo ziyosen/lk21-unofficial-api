@@ -181,11 +181,18 @@ async function ambil(url) {
         let gagal = 0;
         const total = jalur.length;
         const catat = [];
-        const racers = jalur.map((proxy) => ({ proxy, ...curlOnce(url, proxy) }));
+        const racers = [];
+        // Hedged (17 Des 2026): direct duluan, proxy menyusul setelah
+        // 700ms kalau direct belum menang — happy-path tanpa spawn curl.
+        const startRacer = (proxy) => {
+            const racer = { proxy, ...curlOnce(url, proxy) };
+            racers.push(racer);
+            attach(racer);
+        };
 
         const bunuhYangKalah = () => { for (const r of racers) r.kill(); };
 
-        racers.forEach((racer) => {
+        const attach = (racer) => {
             const proxy = racer.proxy;
             racer.done.then((r) => {
                 if (selesai) return;
@@ -226,7 +233,9 @@ async function ambil(url) {
                     reject(e);
                 }
             });
-        });
+        };
+        startRacer(null);
+        setTimeout(() => { if (!selesai) jalur.slice(1).forEach(startRacer); }, 700);
     });
 }
 
