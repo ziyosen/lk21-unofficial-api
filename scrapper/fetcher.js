@@ -95,7 +95,33 @@ function cityCookieHeader() {
 /* curl 1x → { done, kill }. done = Promise<{ status, body }>.
    kill() = SIGKILL ke proses curl-nya (dipakai pemenang race untuk
    mematikan curl yang kalah; aman dipanggil berkali-kali / setelah selesai). */
+// Tahap 3 (17 Des 2026): jalur direct pakai fetch pooled keep-alive
+// (undici bawaan Node) dulu; 403/503/challenge -> fallback curl lama.
+// Jalur proxy tetap curl (butuh -x + fingerprint).
+async function fetchDirect(url) {
+    const headers = { "User-Agent": UA, "Accept-Language": "id-ID,id;q=0.9,en;q=0.8", "X-Requested-With": "XMLHttpRequest", "Referer": "https://tv12.lk21official.cc/" };
+    if (isCityHost(url)) { const ck = cityCookieHeader(); if (ck) headers.Cookie = ck; }
+    const r = await fetch(url, { headers, redirect: "follow", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return { status: r.status, body: await r.text() };
+}
 function curlOnce(url, proxy) {
+    if (!proxy) {
+        let settled = false;
+        const done = (async () => {
+            try {
+                const out = await fetchDirect(url);
+                if (out.status === 403 || out.status === 503 || isChallenge(out.body)) throw new Error("fallback curl");
+                settled = true; return out;
+            } catch (e) {
+                const c = curlSpawn(url, proxy);
+                try { return await c.done; } finally { settled = true; }
+            }
+        })();
+        return { done, kill() {} };
+    }
+    return curlSpawn(url, proxy);
+}
+function curlSpawn(url, proxy) {
     let child = null;
     let settled = false;
     const done = new Promise((resolve, reject) => {
