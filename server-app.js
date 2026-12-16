@@ -417,7 +417,8 @@ app.use((req, res, next) => {
     res.set("X-Frame-Options", "SAMEORIGIN");
     next();
 });
-app.use(cors());
+const corsOrigins = (process.env.CORS_ORIGINS || "https://zone-cinema.xinquins.de5.net,https://nonton.xinquins.de5.net").split(",").map((x) => x.trim());
+app.use(cors({ origin: (origin, cb) => cb(null, !origin || corsOrigins.includes(origin)) }));
 if (process.env.NODE_ENV !== "production") {
     app.use(morgan("dev"));
 }
