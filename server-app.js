@@ -410,6 +410,13 @@ const Developers = {
 };
 
 // Middleware
+app.disable("x-powered-by");
+app.use((req, res, next) => {
+    res.set("X-Content-Type-Options", "nosniff");
+    res.set("Referrer-Policy", "no-referrer");
+    res.set("X-Frame-Options", "SAMEORIGIN");
+    next();
+});
 app.use(cors());
 if (process.env.NODE_ENV !== "production") {
     app.use(morgan("dev"));
