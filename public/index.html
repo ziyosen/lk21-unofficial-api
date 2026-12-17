@@ -13,7 +13,7 @@
 :root{
   --bg:#000000; --bg2:#0c0c0d; --card:#101014; --card2:#18181f;
   --bord:rgba(255,255,255,.09); --text:#f8fafc; --mut:#94a3b8;
-  --acc:#e11d48; --acc2:#f43f5e; --gold:#fbbf24;
+  --acc:#e11d48; --acc2:#f43f5e; --zc-accent:#f43f5e; --gold:#fbbf24;
   --grad:linear-gradient(135deg,#e11d48,#f43f5e);
   --sh:0 18px 44px rgba(0,0,0,.55);
 }
@@ -27,7 +27,7 @@ body.noscroll{overflow:hidden}
 button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
 
 /* ===== NAVBAR ===== */
-nav{position:fixed;top:0;left:0;right:0;z-index:60;padding:10px 0;background:linear-gradient(180deg,rgba(11,11,15,.98),rgba(11,11,15,.94));backdrop-filter:blur(14px);box-shadow:0 8px 30px rgba(0,0,0,.35);border-bottom:1px solid rgba(255,255,255,.06);transition:padding .35s}
+header nav{position:fixed;top:0;left:0;right:0;z-index:60;padding:10px 0;background:linear-gradient(180deg,rgba(11,11,15,.98),rgba(11,11,15,.94));backdrop-filter:blur(14px);box-shadow:0 8px 30px rgba(0,0,0,.35);border-bottom:1px solid rgba(255,255,255,.06);transition:padding .35s}
 nav.solid{background:linear-gradient(180deg,rgba(11,11,15,.98),rgba(11,11,15,.92));backdrop-filter:blur(14px);box-shadow:0 8px 30px rgba(0,0,0,.5);padding:9px 0}
 .navin{max-width:1500px;margin:0 auto;padding:0 22px;display:flex;align-items:center;gap:22px}
 .logo{font-weight:900;font-size:23px;letter-spacing:-.8px;display:flex;align-items:center;gap:8px;flex-shrink:0;cursor:pointer}
@@ -149,11 +149,6 @@ nav.solid{background:linear-gradient(180deg,rgba(11,11,15,.98),rgba(11,11,15,.92
 .grid{max-width:1500px;margin:0 auto;padding:0 22px 30px;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:19px}
 .grid .mcard{width:100%}
 @media(max-width:620px){.grid{grid-template-columns:repeat(2,1fr);padding:0 14px 24px;gap:14px}.grid .mcard .htxt{display:none}}
-.pager{display:flex;gap:11px;justify-content:center;align-items:center;padding:18px 0 60px}
-.pager button{background:var(--card);border:1px solid var(--bord);color:#fff;border-radius:9px;padding:10px 22px;font-weight:700;font-size:13.5px;transition:all .2s}
-.pager button:hover:not(:disabled){background:var(--card2);border-color:var(--acc)}
-.pager button:disabled{opacity:.3;cursor:default}
-.pager span{color:var(--mut);font-size:13px;font-weight:700}
 .chips{max-width:1500px;margin:0 auto;padding:0 22px 26px;display:flex;flex-wrap:wrap;gap:9px}
 .chip{background:var(--card);border:1px solid var(--bord);border-radius:999px;padding:9px 17px;font-size:13px;font-weight:700;color:#d5d5de;transition:all .18s}
 .chip:hover{border-color:var(--acc);color:#fff;transform:translateY(-2px);background:var(--card2)}
@@ -199,7 +194,7 @@ nav.solid{background:linear-gradient(180deg,rgba(11,11,15,.98),rgba(11,11,15,.92
 .skcard{width:172px;flex-shrink:0}
 .skcard .pw{aspect-ratio:2/3;border-radius:11px}
 @media(max-width:620px){.skcard{width:128px}}
-footer{max-width:1500px;margin:0 auto;padding:34px 22px 110px;color:#6a6a78;font-size:12.5px;text-align:center;border-top:1px solid rgba(255,255,255,.05)}
+footer{max-width:1500px;margin:0 auto;padding:24px 22px 96px;color:#6a6a78;font-size:12.5px;text-align:center;border-top:1px solid rgba(255,255,255,.05)}
 footer b{color:var(--acc);font-weight:800}
 .footlogo{display:flex;align-items:center;justify-content:center;gap:7px;font-size:17px;font-weight:900;letter-spacing:-.5px;color:var(--text);margin-bottom:7px}
 .footlogo svg{width:19px;height:19px;color:var(--acc)}
@@ -272,22 +267,27 @@ footer b{color:var(--acc);font-weight:800}
 .toast{position:sticky;bottom:86px;z-index:5;display:none;background:#1d2b1d;border:1px solid #22c55e;color:#bbf7d0;border-radius:9px;padding:10px 14px;font-size:13px;font-weight:700;margin-top:12px}
 .toast.show{display:block}
 
-/* ===== PAGINATION v2 (17 Des 2026) ===== */
-.pager{flex-wrap:wrap;gap:7px;padding:22px 14px 64px}
-.pager .pg{min-width:44px;min-height:44px;padding:10px 13px}
-.pager .pg.on{background:var(--grad);border-color:transparent;color:#fff}
-.pager .pgdots{color:var(--mut);font-weight:800;padding:0 2px}
-.pager .pgjump{display:inline-flex;gap:7px;align-items:center;margin-left:6px}
-.pager .pgjump input{width:76px;min-height:44px;background:var(--card);border:1px solid var(--bord);border-radius:9px;color:#fff;padding:10px;font:inherit;font-weight:700;text-align:center}
-.pager .pgjump input:focus{outline:2px solid var(--acc);outline-offset:1px}
-.pager .pginfo{width:100%;text-align:center;color:var(--mut);font-size:12.5px;font-weight:600}
+/* ===== PAGINATION zc-pg (17 Des 2026, spek Bos) =====
+   <nav> WAJIB position:static agar tidak kena header nav fixed. */
+.zc-pg{position:static;display:flex;flex-direction:column;align-items:center;gap:12px;width:100%;box-sizing:border-box;margin:20px 0 28px;padding:0 12px}
+.zc-pg-pages{display:flex;align-items:center;justify-content:center;flex-wrap:nowrap;gap:4px;width:100%}
+.zc-pg-btn{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;min-width:32px;height:34px;padding:0 7px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);color:#f3f4f6;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer}
+.zc-pg-btn[aria-current="page"]{background:var(--zc-accent,#f43f5e);border-color:transparent;color:#fff}
+.zc-pg-btn:disabled{opacity:.35;cursor:not-allowed}
+.zc-pg-ellipsis{min-width:16px;text-align:center;font-size:12px;opacity:.6;user-select:none}
+.zc-pg-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;max-width:360px}
+.zc-pg-info{font-size:12px;color:rgba(255,255,255,.68);white-space:nowrap;font-variant-numeric:tabular-nums}
+.zc-pg-jump{display:flex;align-items:center;gap:6px}
+.zc-pg-input{width:68px;height:34px;padding:0 8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);color:#fff;font-size:13px;text-align:center;box-sizing:border-box}
+.zc-pg-submit{height:34px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.08);color:#fff;font-size:12px;font-weight:600;cursor:pointer}
+@media(min-width:640px){.zc-pg{margin-top:28px;padding:0 16px;gap:14px}.zc-pg-pages{width:auto;gap:6px}.zc-pg-btn{min-width:38px;height:38px;padding:0 10px;font-size:14px}.zc-pg-meta{width:auto;max-width:none;justify-content:center;gap:12px}.zc-pg-input,.zc-pg-submit{height:38px;font-size:13px}}
+@media(min-width:900px){.zc-pg{flex-direction:row;justify-content:center;gap:16px}.zc-pg-meta{padding-left:16px;border-left:1px solid rgba(255,255,255,.12)}}
 .subpager{display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;padding:4px 14px 8px}
 .subpager button{background:var(--card);border:1px solid var(--bord);color:#fff;border-radius:999px;min-height:44px;padding:9px 18px;font-weight:700;font-size:13px}
 .subpager button:hover:not(:disabled){border-color:var(--acc)}
 .subpager button:disabled{opacity:.3}
 .subpager span{color:var(--mut);font-size:12.5px;font-weight:700}
 .grid .mcard{content-visibility:auto;contain-intrinsic-size:150px 300px}
-@media(max-width:620px){.pager .pg{min-width:40px;padding:9px 10px}}
 
 /* ===== UI v2 (17 Des 2026): grid sempit + detail rapi ===== */
 .grid .mcard .htxt p{min-height:15px}
@@ -529,31 +529,50 @@ function scrollRow(i,dir){const el=document.getElementById('row-'+i);if(el)el.sc
    hasil per page ratusan. UI menampilkan pager penuh (1..20+ dengan
    ellipsis, prev/next, lompat page) dan render lokal maks 48 kartu per
    sub-page supaya DOM ringan. */
-const PAGE_RENDER=48;
+const PAGE_RENDER=9999;
 let catCache={key:'',results:[],total:1};
+function buildPageItems(current,total,isMobile){
+  if(total<=1) return [1];
+  if(isMobile){
+    if(total<=5) return Array.from({length:total},(_,i)=>i+1);
+    if(current<=3) return [1,2,3,"...",total];
+    if(current>=total-2) return [1,"...",total-2,total-1,total];
+    return [1,"...",current,"...",total];
+  }
+  if(total<=7) return Array.from({length:total},(_,i)=>i+1);
+  if(current<=4) return [1,2,3,4,5,"...",total];
+  if(current>=total-3) return [1,"...",total-4,total-3,total-2,total-1,total];
+  return [1,"...",current-1,current,current+1,"...",total];
+}
 function pagerHTML(page,tp){
   if(tp<=1) return '';
-  // Tampilkan jendela 20 nomor page (arahan Bos: jangan stuck 1-2),
-  // geser mengikuti page aktif + selalu sertakan page terakhir.
-  const W=20;
-  let lo=Math.max(1,Math.min(page-9,tp-W+1)); if(tp<=W) lo=1;
-  const win=new Set([tp]);
-  for(let i=lo;i<Math.min(tp,lo+W-1);i++) win.add(i);
-  const nums=[...win].sort((a,b)=>a-b);
-  let btns='',prev=0;
-  for(const n of nums){
-    if(prev&&n-prev>1) btns+='<span class="pgdots" aria-hidden="true">…</span>';
-    btns+=`<button class="pg${n===page?' on':''}" ${n===page?'aria-current="page"':''} onclick="goCatPageTo(${n})" aria-label="Halaman ${n}">${n}</button>`;
-    prev=n;
-  }
-  return `<nav class="pager" aria-label="Pagination">
-    <button class="pg" ${page<=1?'disabled':''} onclick="goCatPageTo(${page-1})" aria-label="Halaman sebelumnya">‹</button>
-    ${btns}
-    <button class="pg" ${page>=tp?'disabled':''} onclick="goCatPageTo(${page+1})" aria-label="Halaman berikutnya">›</button>
-    <span class="pgjump"><input id="pgJump" type="number" min="1" max="${tp}" placeholder="Page" aria-label="Lompat ke halaman" onkeydown="if(event.key==='Enter')goCatJump()"><button class="pg" onclick="goCatJump()">Lompat</button></span>
-    <span class="pginfo">Halaman ${page} dari ${tp}</span>
+  const isMobile=window.matchMedia('(max-width: 639px)').matches;
+  const items=buildPageItems(page,tp,isMobile);
+  const btns=items.map(n=>n==="..."
+    ? '<span class="zc-pg-ellipsis" aria-hidden="true">…</span>'
+    : `<button type="button" class="zc-pg-btn" ${n===page?'aria-current="page"':''} onclick="goCatPageTo(${n})" aria-label="Halaman ${n}">${n}</button>`).join('');
+  return `<nav class="zc-pg" aria-label="Navigasi halaman">
+    <div class="zc-pg-pages">
+      <button type="button" class="zc-pg-btn" ${page<=1?'disabled':''} onclick="goCatPageTo(${page-1})" aria-label="Halaman sebelumnya">‹</button>
+      ${btns}
+      <button type="button" class="zc-pg-btn" ${page>=tp?'disabled':''} onclick="goCatPageTo(${page+1})" aria-label="Halaman berikutnya">›</button>
+    </div>
+    <div class="zc-pg-meta">
+      <span class="zc-pg-info">Hal ${page} / ${tp}</span>
+      <form class="zc-pg-jump" onsubmit="event.preventDefault();goCatJump()">
+        <input id="pgJump" class="zc-pg-input" type="number" inputmode="numeric" min="1" max="${tp}" placeholder="Page" aria-label="Nomor halaman">
+        <button class="zc-pg-submit" type="submit">Lompat</button>
+      </form>
+    </div>
   </nav>`;
 }
+// Re-render pager saat melewati breakpoint mobile/desktop
+let pgMobileState=window.matchMedia('(max-width: 639px)').matches;
+window.matchMedia('(max-width: 639px)').addEventListener('change',e=>{
+  if(e.matches===pgMobileState) return; pgMobileState=e.matches;
+  const old=document.querySelector('.zc-pg');
+  if(old&&curState.kind==='cat') old.outerHTML=pagerHTML(curState.page,catCache.total);
+});
 function renderCatGrid(){
   const {results:r,total:tp}=catCache;
   const subTotal=Math.max(1,Math.ceil(r.length/PAGE_RENDER));

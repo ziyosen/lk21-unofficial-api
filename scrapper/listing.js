@@ -1,6 +1,19 @@
 const cheerio = require("cheerio");
 const { cleanTitle } = require("./title");
 
+/* Slug dari href kartu. Kartu series di listing tv12/tv13 menaut ke
+   /nontondrama?page=<slug> (redirect stub), BUKAN /<slug> — slug lama
+   jadi "nontondrama?page=<slug>" (69/407 di /movies/latest 17 Des 2026),
+   klik-nya -> /play 404 "belum ada sumber playernya". Ambil nilai ?page=
+   sebagai slug; href biasa: segmen terakhir tanpa query/hash. */
+function slugFromHref(link) {
+    if (!link) return "N/A";
+    const pm = /[?&]page=([A-Za-z0-9._-]+)/.exec(link);
+    if (pm && /nontondrama/i.test(link)) return pm[1];
+    const path = link.split(/[?#]/)[0];
+    return path.split("/").filter(Boolean).pop() || "N/A";
+}
+
 //   data-srcset (13 Des 2026, poster series+maraton drakor hilang).
 //   Ambil kandidat pertama yang bukan data-URI.
 function imgUrl(img) {
@@ -75,12 +88,17 @@ function parseListing($) {
             const g = elx.find(".gmr-movie-on a[rel='category tag']").first().text().trim();
             if (g) genre = g;
         }
-        const link = elx.find("figure > a").attr("href") || elx.find("a[itemprop=url]").attr("href") || "";
-        const slug = link ? link.split("/").filter(Boolean).pop() : "N/A";
+        const link = elx.find("figure > a").attr("href") || elx.find("a[itemprop=url]").attr("href") || elx.find("a[href]").first().attr("href") || "";
+        const slug = slugFromHref(link);
         const posttype = elx.find(".gmr-posttype-item").text().trim();
         const numbeps = elx.find(".gmr-numbeps span").text().trim();
-        const is_series = /tv/i.test(posttype) || !!numbeps;
-        const episodes = numbeps ? parseInt(numbeps, 10) : null;
+        /* Tema assetsy tv12/tv13/nontondrama: series ditandai span.episode
+           "EPS n" / span.duration "S.n" (dulu hanya ditandai di listing
+           maraton, jadi /movies/latest is_series=false semua). */
+        const epsTxt = elx.find("span.episode").text().toUpperCase();
+        const is_series = /tv/i.test(posttype) || !!numbeps || /EPS/.test(epsTxt) || /^S\.\d+$/.test(duration.trim().toUpperCase()) || /[?&]page=/.test(link);
+        const epsMatch = /EPS\s*(\d+)/.exec(epsTxt);
+        const episodes = numbeps ? parseInt(numbeps, 10) : (epsMatch ? parseInt(epsMatch[1], 10) : null);
         movies.push({ slug, title: cleanTitle(title, slug), year, rating, quality, duration, genre, images, is_series, episodes });
     });
     /* Fallback GMR: bila hasil di atas tak terpakai (judul N/A semua),
@@ -94,7 +112,7 @@ function parseListing($) {
             const elx = $(el);
             const a = elx.find("a[itemprop=\"url\"]").first().length ? elx.find("a[itemprop=\"url\"]").first() : elx.find("a").first();
             const href = a.attr("href") || "";
-            const slug = href ? href.split("/").filter(Boolean).pop() : "N/A";
+            const slug = slugFromHref(href);
             const title = (a.attr("title") || "").replace(/^Permalink ke:\s*/i, "").trim()
                 || elx.find("h2 a, h2, .entry-title a").first().text().trim()
                 || "N/A";

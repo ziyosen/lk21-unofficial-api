@@ -28,7 +28,7 @@ async function fetchListings(urlForBase) {
         const $ = cheerio.load(resp.data);
         return parseListing($);
     }));
-    const seen = new Set();
+    const bySlug = new Map();
     const movies = [];
     let total_pages = 0;
     for (const s of settled) {
@@ -37,9 +37,17 @@ async function fetchListings(urlForBase) {
         if (tp > total_pages) total_pages = tp;
         for (const m of (s.value.movies || [])) {
             const key = (m && m.slug) || "";
-            if (!key || key === "N/A" || seen.has(key)) continue;
-            seen.add(key);
-            movies.push(m);
+            if (!key || key === "N/A") continue;
+            const prev = bySlug.get(key);
+            if (!prev) { bySlug.set(key, m); movies.push(m); continue; }
+            /* Judul sama dari base lain (tv13 vs nontondrama): lengkapi field
+               kosong/N/A dari duplikatnya (genre/rating/episodes/is_series)
+               alih-alih membuangnya. */
+            for (const f of ["genre", "rating", "quality", "duration", "year", "images"]) {
+                if ((!prev[f] || prev[f] === "N/A") && m[f] && m[f] !== "N/A") prev[f] = m[f];
+            }
+            if (m.is_series) prev.is_series = true;
+            if (!prev.episodes && m.episodes) prev.episodes = m.episodes;
         }
     }
     if (!movies.length) {

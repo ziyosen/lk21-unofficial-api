@@ -68,22 +68,42 @@ async function streamMovies(idmovies) {
         const ym = title.match(/\((\d{4})\)/);
         const year2 = ym ? ym[1] : year;
 
-        /* Sinopsis: p panjang yang BUKAN teks komentar/diskusi */
+        /* Sinopsis (fix 17 Des 2026): heuristik lama "p pertama >100 char"
+           menangkap template SEO ("Nonton X (2026), film aksi... Dibintangi
+           oleh ... hanya di Lk21") atau baris "Bintang Film: ..." — UI
+           membersihkannya jadi <40 char lalu jatuh ke fallback kosong,
+           padahal sinopsis asli lengkap di halaman sumber. Urutan:
+           1) elemen sinopsis eksplisit tema assetsy/GMR (div.synopsis sama
+              seperti detail nontondrama yang terbukti benar),
+           2) paragraf bersih terpanjang (tolak template/label/boilerplate),
+           3) og:description bila bukan template. */
+        const SINOPSIS_SAMPAH = /komentar|diskusi|Selamat berdiskusi|Jangan sampai ketinggalan|Follow update|Telegram|tidak menemukan trailer|memeriksa langsung di YouTube|trailer yang pas|hanya di Lk21|Streaming kualitas|subtitle Indonesia|Dibintangi oleh|^(Bintang Film|Sutradara|Negara|Release|Genre|Durasi|Kualitas)\s*:/i;
+        const bersihSinopsis = (t) => String(t || "").replace(/\s+/g, " ").trim();
         let synopsis = "N/A";
-        $("p").each((i, el) => {
-            const t = $(el).text().trim();
-            if (synopsis === "N/A" && t.length > 100 && !/komentar|diskusi|Selamat berdiskusi|Jangan sampai ketinggalan|Follow update|Telegram|tidak menemukan trailer|memeriksa langsung di YouTube|trailer yang pas/i.test(t)) synopsis = t;
-        });
+        for (const sel of ["div.synopsis", ".synopsis p", ".entry-content-single p", "[itemprop='description']", ".description p", ".overview p"]) {
+            const t = bersihSinopsis($(sel).first().text());
+            if (t.length > 40 && !SINOPSIS_SAMPAH.test(t)) { synopsis = t; break; }
+        }
+        if (synopsis === "N/A") {
+            $("p").each((i, el) => {
+                const t = bersihSinopsis($(el).text());
+                if (t.length > 80 && !SINOPSIS_SAMPAH.test(t) && (synopsis === "N/A" || t.length > synopsis.length)) synopsis = t;
+            });
+        }
+        if (synopsis === "N/A") {
+            const og = bersihSinopsis($("meta[property='og:description']").attr("content"));
+            if (og.length > 40 && !SINOPSIS_SAMPAH.test(og)) synopsis = og;
+        }
 
         /* Streaming: iframe player utama + link providers kalau ada */
         const stream = [];
-        const iframe = $("iframe#main-player").attr("src");
+        const iframe = $("iframe#main-player").attr("src") || $("iframe#main-player").attr("data-src");
         if (iframe) stream.push({ text: "Player Utama", href: iframe });
         /* Embed lain (mis. layarkaca21.city -> bysesayeveum.com): iframe tanpa id.
            Ditangkap agar /stream mengembalikan link player-nya (resolver embed
            terpisah masih diperlukan untuk mengubahnya jadi .m3u8). */
         $("iframe").each((i, el) => {
-            const src = $(el).attr("src");
+            const src = $(el).attr("src") || $(el).attr("data-src");
             if (!src) return;
             if (stream.some((s) => s.href === src)) return;
             stream.push({ text: "Player", href: src });

@@ -223,10 +223,10 @@ async function fetchRetry(url, opts) {
 async function nontondramaEpisodeHls(slug) {
     const resp = await ambil(`${NTD_BASE}${slug}`);
     const $ = cheerio.load(resp.data);
-    let iframe = $("iframe#main-player").attr("src") || null;
+    let iframe = $("iframe#main-player").attr("src") || $("iframe#main-player").attr("data-src") || null;
     if (!iframe) {
         for (const el of $("iframe").toArray()) {
-            const src = $(el).attr("src") || "";
+            const src = $(el).attr("src") || $(el).attr("data-src") || "";
             if (/videonode\.de\/iframe3\//.test(src)) { iframe = src; break; }
         }
     }

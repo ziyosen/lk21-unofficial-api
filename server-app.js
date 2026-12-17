@@ -907,6 +907,38 @@ async function resolveMoviePlayInner(slug, opts) {
                     // Bukan stub: simpan HTML halaman film untuk dipakai
                     // ulang di bawah (sharer + movieMuvipro) — Patch B.
                     stubHtml = pg0.data;
+                    /* Jalur videonode DINI (17 Des 2026, fokus sumber tv12/
+                       tv13): halaman detail tv12/tv13 SUDAH berisi iframe
+                       videonode.de/iframe3/<host>/<id> (p2p/cast/hydrax).
+                       Dulu iframe itu baru dicari di rantai akhir SETELAH
+                       sharer/muvipro/zonafilm/bandar/juragan/sohib — resolver
+                       sumber lama yang kini tidak dipakai — membakar deadline
+                       30 dtk (play dingin terukur 10-15 dtk, di bawah beban
+                       jadi timeout 404 "belum ada sumber playernya").
+                       Resolve langsung dari HTML yang sudah di-fetch. */
+                    const $v = cheerio.load(pg0.data);
+                    const ifrV = $v("iframe").map((_, el) => $v(el).attr("src") || $v(el).attr("data-src")).get()
+                        .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u || ""));
+                    if (ifrV) {
+                        const mvV = /\/iframe3\/([a-z0-9]+)\/([A-Za-z0-9_-]+)/.exec(ifrV);
+                        const erV = await fetch("https://videonode.de/api.php", {
+                            signal: AbortSignal.timeout(Math.max(1, Math.min(8000, earlyLeft()))),
+                            method: "POST",
+                            headers: { "Content-Type": "application/x-www-form-urlencoded", "Referer": ifrV, "User-Agent": "Mozilla/5.0" },
+                            body: `host=${mvV[1]}&id=${mvV[2]}`
+                        });
+                        const ejV = await erV.json();
+                        if (ejV && ejV.embedUrl) {
+                            const sV = new URL(ejV.embedUrl).pathname.split("/").filter(Boolean).pop();
+                            const vrV = await fetch("https://playcdn.de/verify/" + encodeURIComponent(sV), { signal: AbortSignal.timeout(Math.max(1, Math.min(8000, earlyLeft()))), headers: { "Referer": ejV.embedUrl, "User-Agent": "Mozilla/5.0" } });
+                            const vjV = await vrV.json();
+                            if (vjV && vjV.fileUrl) {
+                                warmPlayCache(vjV.fileUrl);
+                                const tV = $v("h1").first().text().trim().replace(/\s+Sub Indo di Lk21\s*$/i, "");
+                                return { code: 200, body: { status: true, title: vjV.title || tV || slug, poster: vjV.poster || $v("meta[property=\"og:image\"]").attr("content") || null, hls: hlsUrl(vjV.fileUrl), direct: vjV.fileUrl, provider: "videonode" } };
+                            }
+                        }
+                    }
                 }
                 // Fallback series-misfiled (04 Des 2026, temuan P2):
                 // halaman yang baru di-fetch (pg0) bisa jadi indeks series
@@ -1168,8 +1200,11 @@ async function resolveMoviePlayInner(slug, opts) {
             if (!s || !s.page) continue;
             const $p = cheerio.load(s.page.data);
             if (!iframe) {
-                const src = $p("iframe#main-player").attr("src");
-                if (src && /\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(src)) iframe = src;
+                /* Iframe videonode tv12/tv13 tidak selalu #main-player dan
+                   bisa lazy-load di data-src — cari semua iframe. */
+                const src = $p("iframe").map((_, el) => $p(el).attr("src") || $p(el).attr("data-src")).get()
+                    .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u || ""));
+                if (src) iframe = src;
             }
             // Embed lain (layarkaca21.city -> bysesayeveum.com, keluarga "byse"):
             // dicatat + parent-nya (URL detail base itu) untuk header embed.
@@ -1206,7 +1241,8 @@ async function resolveMoviePlayInner(slug, opts) {
                 try {
                     const page = await ambil(`${process.env.LK21_BASE_SERIES}${epSlug}`);
                     const $p = cheerio.load(page.data);
-                    iframe = $p("iframe#main-player").attr("src") || null;
+                    iframe = $p("iframe").map((_, el) => $p(el).attr("src") || $p(el).attr("data-src")).get()
+                        .find((u) => /videonode\.de\/iframe3\/[a-z0-9]+\/[A-Za-z0-9_-]+/.test(u || "")) || null;
                     if (iframe) {
                         /* lanjut ke resolve HLS di bawah */ }
                 } catch (e) {}
@@ -1305,6 +1341,11 @@ function raceMs(promise, ms) {
     return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
 }
 async function resolveMoviePlay(slug, opts) {
+    /* Slug sampah listing lama "nontondrama?page=<slug>" (kartu series
+       tv12/tv13) yang terlanjur terkirim UI/cache: normalisasi ke slug
+       aslinya, jangan 404. */
+    const junkSlug = /[?&]page=([A-Za-z0-9._-]+)/.exec(String(slug || ""));
+    if (junkSlug) slug = junkSlug[1];
     const canon = canonicalSlug(slug);
     if (canon && canon !== slug) {
         const r = await withTimeout(resolveMoviePlayInner(canon, opts), 15000);
