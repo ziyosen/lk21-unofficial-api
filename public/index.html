@@ -392,7 +392,7 @@ footer b{color:var(--acc);font-weight:800}
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 <script>
 /* ================= CONFIG ================= */
-const API = window.CINE_API || (location.protocol === 'http:' && location.hostname === 'localhost' ? 'http://localhost:8000' : location.origin);
+const API = window.CINE_API || (location.hostname.endsWith('xinquins.de5.net') ? 'https://zona-api-production.up.railway.app' : location.origin);
 const NAV = [
   {id:'home',    label:'Beranda'},
   {id:'series',  label:'Series'},
