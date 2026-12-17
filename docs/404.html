@@ -1,0 +1,6 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Nonton</title><style>body{background:#000;color:#52525b;font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0}</style><script>
+var known=["live-action-bleach", "death-note-live-action-2006", "the-warriors-1979", "another-2012", "kingdom-2019", "20th-century-girl-2022", "kenka-dokugaku", "doctor-x-age-of-the-white-mafia"];
+var parts=location.pathname.split("/").filter(Boolean);
+var last=(parts[parts.length-1]||"").toLowerCase();
+if(known.indexOf(last)>=0){var base=parts.slice(0,-1).join("/");location.replace("/"+(base?base+"/":"")+last+"/")}
+</script></head><body><p>404</p></body></html>
