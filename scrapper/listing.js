@@ -34,16 +34,30 @@ function imgUrl(img) {
       a[itemprop="url"], img, .gmr-rating-item, .gmr-quality-item,
       .gmr-posttype-item ("TV Show" = series), .gmr-numbeps (jml episode). */
 function parseListing($) {
-    const h3Text = $("h3").first().text();
-    const match = h3Text.match(/Halaman\s+\d+\s+dari\s+(\d+)/i);
-    let total_pages = match && match[1] ? parseInt(match[1], 10) : 1;
-    if (total_pages === 1) {
-        let mx = 1;
-        $("a[href*=\"/page/\"]").each((i, el) => {
-            const m = /\/page\/(\d+)\//.exec($(el).attr("href") || "");
-            if (m) mx = Math.max(mx, parseInt(m[1], 10));
-        });
-        total_pages = mx;
+    /* total_pages (17 Des 2026, sumber tv12/tv13/nontondrama):
+       - Teks "Halaman X dari Y total halaman" ada di h3 pagination, BUKAN
+         h3 pertama (itu poster-title kartu pertama) — dulu terbaca 1.
+       - Upstream tema assetsy hanya melayani s.d. page 50: link pagination
+         mentok di /page/50 dan page 51+ membalas dump homepage (244 poster,
+         tanpa teks Halaman), walau Y=1225. Jadi total yang bisa dipakai =
+         min(Y, link page terbesar). Sumber lama yang link terakhirnya = Y
+         tidak terpengaruh. */
+    let halamanTotal = null;
+    $("h1, h2, h3, h4").each((i, el) => {
+        if (halamanTotal !== null) return;
+        const m = /Halaman\s+\d+\s+dari\s+([\d.]+)/i.exec($(el).text());
+        if (m) halamanTotal = parseInt(m[1].replace(/\./g, ""), 10);
+    });
+    let maxLink = 0;
+    $("a[href*=\"/page/\"]").each((i, el) => {
+        const m = /\/page\/(\d+)(?:[/?#]|$)/.exec($(el).attr("href") || "");
+        if (m) maxLink = Math.max(maxLink, parseInt(m[1], 10));
+    });
+    let total_pages;
+    if (halamanTotal !== null) {
+        total_pages = maxLink && maxLink < halamanTotal ? maxLink : halamanTotal;
+    } else {
+        total_pages = maxLink || 1;
     }
     const movies = [];
     $("article").each((i, el) => {

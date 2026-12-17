@@ -24,11 +24,10 @@ async function latestMovies(page = 1) {
         let baseRes;
         try {
             baseRes = await fetchListings((base) => {
-                let url = `${base}`;
-                if (page > 1) {
-                    url = `${base}page/${page}/`;
-                }
-                return url;
+                // tv12/tv13/nontondrama (17 Des 2026): listing terbaru di
+                // /latest/page/N (homepage = agregator 383 judul campur,
+                // /page/N/ di root 404 -> latest page>1 dulu 500).
+                return `${base}latest/page/${Math.max(1, page)}`;
             });
         } catch (e) {
             // Base HTML gagal semua — fallback ke hasil WP kalau ada.

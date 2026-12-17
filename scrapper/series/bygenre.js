@@ -12,7 +12,9 @@ require("dotenv").config();
    gagal, tetap dilempar supaya outage terlihat. */
 async function getSeriesByGenre(genreid, page = 1) {
     try {
-        const fetchPage = async (p) => fetchSeriesPage((base) => p > 1 ? `${base}category/${genreid}/page/${p}/` : `${base}category/${genreid}/`);
+        // tv12/tv13/nontondrama (17 Des 2026): /genre/<slug>/page/N
+        // (/category/<slug>/ 404 di sumber ini, dulu hasil 0).
+        const fetchPage = async (p) => fetchSeriesPage((base) => `${base}genre/${genreid}/page/${Math.max(1, p)}`);
         let { total_pages, movies } = await fetchPage(page);
         const series = movies.filter((x) => x.is_series);
         let p = page;

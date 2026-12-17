@@ -86,7 +86,11 @@ async function fetchSeriesHtml(urlForBase, validate) {
    error terakhir (route mengubahnya jadi 500 seperti sekarang). */
 async function fetchSeriesPage(urlForBase) {
     const { $ } = await fetchSeriesHtml(urlForBase);
-    return parseListing($);
+    const r = parseListing($);
+    // Dump homepage upstream (page lewat batas, 232-244 kartu) bukan
+    // halaman listing sah (24 kartu) — kembalikan kosong, bukan sampah.
+    if ((r.movies || []).length > 100) return { total_pages: 0, movies: [] };
+    return r;
 }
 
 module.exports = { seriesBases, fetchSeriesPage, fetchSeriesHtml };

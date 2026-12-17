@@ -46,12 +46,10 @@ async function fetchGenreRaw(genreid, page = 1){
     let baseRes;
     try {
         baseRes = await fetchListings((base) => {
-            const slug = isPrimaryBase(base) ? idSlug : enSlug;
-            let url = `${base}category/${slug}/`;
-            if (page > 1){
-                url = `${base}category/${slug}/page/${page}/`;
-            }
-            return url;
+            // tv12/tv13/nontondrama (17 Des 2026): genre di /genre/<slug>/
+            // page/N (slug Inggris); /category/<slug>/ 404 di sumber ini
+            // (dulu genre 500). idSlug/isPrimaryBase warisan lk21asia.
+            return `${base}genre/${enSlug}/page/${Math.max(1, page)}`;
         });
     } catch (e) {
         const wpMovies = await wpPromise;

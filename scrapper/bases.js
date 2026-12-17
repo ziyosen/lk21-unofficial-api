@@ -33,6 +33,10 @@ async function fetchListings(urlForBase) {
     let total_pages = 0;
     for (const s of settled) {
         if (s.status !== "fulfilled" || !s.value) continue;
+        // Page lewat batas layanan upstream (tv12/tv13 >50) membalas dump
+        // homepage 232-244 kartu, bukan halaman listing — buang sumber itu
+        // (listing sah per base 24 kartu; ambang 100 jauh di atasnya).
+        if ((s.value.movies || []).length > 100) continue;
         const tp = s.value.total_pages || 0;
         if (tp > total_pages) total_pages = tp;
         for (const m of (s.value.movies || [])) {

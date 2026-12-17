@@ -6,7 +6,9 @@ require("dotenv").config();
    Hasil difilter series saja (is_series dari parser GMR). */
 async function latestSeries(page = 1) {
     try {
-        const fetchPage = async (p) => fetchSeriesPage((base) => p > 1 ? `${base}tv/page/${p}/` : `${base}tv/`);
+        // tv12/tv13/nontondrama (17 Des 2026): /latest-series/page/N
+        // (/tv/ = dump agregator 216+ judul, total_pages terbaca 1).
+        const fetchPage = async (p) => fetchSeriesPage((base) => `${base}latest-series/page/${Math.max(1, p)}`);
         let { total_pages, movies } = await fetchPage(page);
         const series = movies.filter((x) => x.is_series);
         let p = page;
