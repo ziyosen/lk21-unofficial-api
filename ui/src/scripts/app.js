@@ -134,7 +134,7 @@ function scrollRow(i,dir){const el=document.getElementById('row-'+i);if(el)el.sc
 /* ================= CATEGORY GRID =================
    Pagination v2 (17 Des 2026, arahan Bos): API total_pages bisa ribuan dan
    hasil per page ratusan. UI menampilkan pager penuh (1..20+ dengan
-   ellipsis, prev/next, lompat page) dan render lokal maks 48 kartu per
+   ellipsis, prev/next) dan render lokal maks 48 kartu per
    sub-page supaya DOM ringan. */
 const PAGE_RENDER=9999;
 let catCache={key:'',results:[],total:1};
@@ -166,10 +166,6 @@ function pagerHTML(page,tp){
     </div>
     <div class="zc-pg-meta">
       <span class="zc-pg-info">Hal ${page} / ${tp}</span>
-      <form class="zc-pg-jump" onsubmit="event.preventDefault();goCatJump()">
-        <input id="pgJump" class="zc-pg-input" type="number" inputmode="numeric" min="1" max="${tp}" placeholder="Page" aria-label="Nomor halaman">
-        <button class="zc-pg-submit" type="submit">Lompat</button>
-      </form>
     </div>
   </nav>`;
 }
@@ -190,11 +186,6 @@ function renderCatGrid(){
   if(sp) sp.innerHTML=subTotal>1?`<div class="subpager"><button ${curState.sub<=1?'disabled':''} onclick="goCatSub(-1)">‹ Bagian sebelumnya</button><span>Bagian ${curState.sub} / ${subTotal} · ${r.length} judul di halaman ini</span><button ${curState.sub>=subTotal?'disabled':''} onclick="goCatSub(1)">Bagian berikutnya ›</button></div>`:'';
 }
 function goCatSub(d){curState.sub=(curState.sub||1)+d;renderCatGrid();window.scrollTo({top:0,behavior:'smooth'})}
-function goCatJump(){
-  const el=document.getElementById('pgJump'); if(!el) return;
-  const n=parseInt(el.value,10); if(!isFinite(n)) return;
-  goCatPageTo(Math.min(Math.max(1,n),catCache.total||1));
-}
 function goCatPageTo(page){
   if(curState.kind!=='cat') return;
   goCat(curState.url,curState.title,Math.max(1,page));
@@ -228,6 +219,7 @@ function bottomGo(kind){
   if(kind==='movies'){ setBottom('movies'); return goCat('/movies/latest','Movies',1); }
   if(kind==='country'){ setBottom('country'); return go('country'); }
   if(kind==='genre'){ setBottom('genre'); return go('genre'); }
+  if(kind==='year'){ setBottom('year'); return go('year'); }
 }
 
 /* ================= PANEL (genre/negara/tahun/series) ================= */
@@ -265,7 +257,7 @@ async function go(kind){
 }
 function setNav(id){
   document.querySelectorAll('#navlinks span').forEach(s=>s.classList.toggle('on',s.dataset.n===id));
-  if(id==='home'||id==='genre'||id==='country') setBottom(id);
+  if(id==='home'||id==='genre'||id==='country'||id==='year') setBottom(id);
 }
 
 /* ================= SEARCH ================= */
@@ -714,4 +706,4 @@ setInterval(()=>{
   setHero((heroI+1)%heroList.length);
 },9000);
 // Ekspos handler inline (onclick di template string) ke window.
-Object.assign(window,{go,bottomGo,goCat,goCatPage,goCatPageTo,goCatJump,goCatSub,scrollRow,openDetail,warmPlay,playMovie,closeDetail,goFullscreen,reportCurrent,openTrailer,shareCurrent,toggleSaveCurrent,rateCurrent,tagGoCountry,setHero});
+Object.assign(window,{go,bottomGo,goCat,goCatPage,goCatPageTo,goCatSub,scrollRow,openDetail,warmPlay,playMovie,closeDetail,goFullscreen,reportCurrent,openTrailer,shareCurrent,toggleSaveCurrent,rateCurrent,tagGoCountry,setHero});

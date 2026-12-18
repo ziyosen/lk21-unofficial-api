@@ -50,7 +50,8 @@ const url = 'https://zone-cinema.xinquins.de5.net/';
   <div class="footcred">By: <b>ZeinthHub Project</b> · Powered by <b>@Bleszh</b></div>
 </footer>
 
-<!-- Navigasi bawah — sesuai arahan bos: 1 Home (rumah), 2 Movies, 3 Negara (bumi), 4 Genre -->
+<!-- Navigasi bawah — Home, Movies, Negara, Genre, Tahun (19 Des 2026: Tahun
+     sebelumnya hanya ada di nav desktop, Bos minta tampil juga di mobile) -->
 <nav class="bottomnav" aria-label="Navigasi bawah">
   <button class="bnav on" data-bnav="home" onclick="bottomGo('home')" aria-label="Home">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></svg>
@@ -67,6 +68,10 @@ const url = 'https://zone-cinema.xinquins.de5.net/';
   <button class="bnav" data-bnav="genre" onclick="bottomGo('genre')" aria-label="Genre">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 12h10M4 19h7"/><circle cx="19" cy="16.5" r="2.5"/></svg>
     <span>Genre</span>
+  </button>
+  <button class="bnav" data-bnav="year" onclick="bottomGo('year')" aria-label="Tahun">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>
+    <span>Tahun</span>
   </button>
 </nav>
 

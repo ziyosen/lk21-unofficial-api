@@ -190,8 +190,8 @@ footer b{color:var(--acc);font-weight:800}
 .footcred{color:#8a8a97}
 .footcred b{color:#c9c9d3}
 
-/* ===== BOTTOM NAVIGATION (arahan bos: Home, Movies, Negara, Genre) ===== */
-.bottomnav{position:fixed;top:auto;left:0;right:0;bottom:0;height:auto;z-index:90;background:rgba(13,13,18,.94);border-top:1px solid var(--bord);display:grid;grid-template-columns:repeat(4,1fr);padding:6px 6px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -10px 30px rgba(0,0,0,.45)}
+/* ===== BOTTOM NAVIGATION (Home, Movies, Negara, Genre, Tahun) ===== */
+.bottomnav{position:fixed;top:auto;left:0;right:0;bottom:0;height:auto;z-index:90;background:rgba(13,13,18,.94);border-top:1px solid var(--bord);display:grid;grid-template-columns:repeat(5,1fr);padding:6px 4px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -10px 30px rgba(0,0,0,.45)}
 .bnav{display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 2px 5px;border-radius:11px;color:var(--mut);font-size:11px;font-weight:700;line-height:1;transition:color .2s,background .2s}
 .bnav svg{width:23px;height:23px}
 .bnav:hover{color:#fff}
@@ -263,12 +263,9 @@ footer b{color:var(--acc);font-weight:800}
 .zc-pg-btn[aria-current="page"]{background:var(--zc-accent,#f43f5e);border-color:transparent;color:#fff}
 .zc-pg-btn:disabled{opacity:.35;cursor:not-allowed}
 .zc-pg-ellipsis{min-width:16px;text-align:center;font-size:12px;opacity:.6;user-select:none}
-.zc-pg-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;max-width:360px}
+.zc-pg-meta{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;max-width:360px}
 .zc-pg-info{font-size:12px;color:rgba(255,255,255,.68);white-space:nowrap;font-variant-numeric:tabular-nums}
-.zc-pg-jump{display:flex;align-items:center;gap:6px}
-.zc-pg-input{width:68px;height:34px;padding:0 8px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);color:#fff;font-size:13px;text-align:center;box-sizing:border-box}
-.zc-pg-submit{height:34px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.08);color:#fff;font-size:12px;font-weight:600;cursor:pointer}
-@media(min-width:640px){.zc-pg{margin-top:28px;padding:0 16px;gap:14px}.zc-pg-pages{width:auto;gap:6px}.zc-pg-btn{min-width:38px;height:38px;padding:0 10px;font-size:14px}.zc-pg-meta{width:auto;max-width:none;justify-content:center;gap:12px}.zc-pg-input,.zc-pg-submit{height:38px;font-size:13px}}
+@media(min-width:640px){.zc-pg{margin-top:28px;padding:0 16px;gap:14px}.zc-pg-pages{width:auto;gap:6px}.zc-pg-btn{min-width:38px;height:38px;padding:0 10px;font-size:14px}.zc-pg-meta{width:auto;max-width:none;justify-content:center;gap:12px}}
 @media(min-width:900px){.zc-pg{flex-direction:row;justify-content:center;gap:16px}.zc-pg-meta{padding-left:16px;border-left:1px solid rgba(255,255,255,.12)}}
 .subpager{display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;padding:4px 14px 8px}
 .subpager button{background:var(--card);border:1px solid var(--bord);color:#fff;border-radius:999px;min-height:44px;padding:9px 18px;font-weight:700;font-size:13px}
