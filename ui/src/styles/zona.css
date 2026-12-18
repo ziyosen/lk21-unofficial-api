@@ -1,8 +1,8 @@
 :root{
   --bg:#000000; --bg2:#0c0c0d; --card:#101014; --card2:#18181f;
   --bord:rgba(255,255,255,.09); --text:#f8fafc; --mut:#94a3b8;
-  --acc:#e11d48; --acc2:#f43f5e; --zc-accent:#f43f5e; --gold:#fbbf24;
-  --grad:linear-gradient(135deg,#e11d48,#f43f5e);
+  --acc:#f97316; --acc2:#fb923c; --zc-accent:#ea580c; --gold:#fbbf24;
+  --grad:linear-gradient(135deg,#c2410c,#ea580c);
   --sh:0 18px 44px rgba(0,0,0,.55);
 }
 *{margin:0;padding:0;box-sizing:border-box}
@@ -52,7 +52,7 @@ nav.solid{background:linear-gradient(180deg,rgba(11,11,15,.98),rgba(11,11,15,.92
 .hero-bg{position:absolute;inset:0;z-index:0}
 .hero-bg img{width:100%;height:100%;object-fit:cover;filter:brightness(.55) saturate(1.25)}
 .hero-vig{position:absolute;inset:0;z-index:1;background:
-  radial-gradient(120% 90% at 70% 10%,rgba(225,29,72,.12),transparent 55%),
+  radial-gradient(120% 90% at 70% 10%,rgba(249,115,22,.12),transparent 55%),
   linear-gradient(90deg,rgba(11,11,15,.97) 0%,rgba(11,11,15,.85) 38%,rgba(11,11,15,.3) 68%,rgba(11,11,15,.8) 100%),
   linear-gradient(0deg,var(--bg) 2%,transparent 45%)}
 .hero-in{position:relative;z-index:2;max-width:1500px;margin:0 auto;width:100%;padding:0 22px 150px;display:flex;align-items:flex-end;gap:34px}
@@ -203,7 +203,7 @@ footer b{color:var(--acc);font-weight:800}
 .bnav:active{transform:scale(.97)}
 
 /* ===== ROW "SEMUA" BUTTON (kayak foto: selalu kelihatan, bisa dipencet) ===== */
-.row-h .more{opacity:1;background:var(--grad);color:#fff;border-radius:7px;padding:6px 13px;font-size:11.5px;letter-spacing:.4px;box-shadow:0 6px 18px rgba(239,68,68,.28)}
+.row-h .more{opacity:1;background:var(--grad);color:#fff;border-radius:7px;padding:6px 13px;font-size:11.5px;letter-spacing:.4px;box-shadow:0 6px 18px rgba(249,115,22,.28)}
 .row-h .more:hover{color:#fff;filter:brightness(1.08)}
 @media(hover:none){.row-h .more{opacity:1}}
 
@@ -229,8 +229,8 @@ footer b{color:var(--acc);font-weight:800}
 .detailbody h2{font-size:26px;font-weight:900;letter-spacing:-.6px;margin-bottom:8px;line-height:1.15}
 .dmeta{display:flex;gap:9px;flex-wrap:wrap;align-items:center;font-size:13.5px;color:#d5d5de;font-weight:600;margin-bottom:12px}
 .dmeta .sep{color:#5c5c69}
-.tagbtn{background:rgba(225,29,72,.13);border:1px solid rgba(225,29,72,.4);color:#fda4af;border-radius:6px;padding:4px 11px;font-size:12px;font-weight:700}
-.tagbtn:hover{background:rgba(225,29,72,.28);color:#fff}
+.tagbtn{background:rgba(249,115,22,.13);border:1px solid rgba(249,115,22,.4);color:#fdba74;border-radius:6px;padding:4px 11px;font-size:12px;font-weight:700}
+.tagbtn:hover{background:rgba(249,115,22,.28);color:#fff}
 .actrow{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 20px}
 .btn-dl{background:var(--grad);color:#fff;font-weight:800;font-size:14px;padding:12px 20px;border-radius:9px;display:inline-flex;gap:8px;align-items:center}
 .btn-act{background:#2b3440;color:#fff;font-weight:700;font-size:14px;padding:12px 20px;border-radius:9px;display:inline-flex;gap:8px;align-items:center;border:1px solid rgba(255,255,255,.1)}
@@ -263,7 +263,7 @@ footer b{color:var(--acc);font-weight:800}
 .zc-pg{position:static;display:flex;flex-direction:column;align-items:center;gap:12px;width:100%;box-sizing:border-box;margin:20px 0 28px;padding:0 12px}
 .zc-pg-pages{display:flex;align-items:center;justify-content:center;flex-wrap:nowrap;gap:4px;width:100%}
 .zc-pg-btn{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;min-width:32px;height:34px;padding:0 7px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);color:#f3f4f6;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer}
-.zc-pg-btn[aria-current="page"]{background:var(--zc-accent,#f43f5e);border-color:transparent;color:#fff}
+.zc-pg-btn[aria-current="page"]{background:var(--zc-accent,#ea580c);border-color:transparent;color:#fff}
 .zc-pg-btn:disabled{opacity:.35;cursor:not-allowed}
 .zc-pg-ellipsis{min-width:16px;text-align:center;font-size:12px;opacity:.6;user-select:none}
 .zc-pg-meta{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;max-width:360px}
@@ -353,7 +353,7 @@ footer b{color:var(--acc);font-weight:800}
 .dpill{padding:6px 12px;font-size:12.5px}
 .dtags{gap:8px;margin:0 0 20px}
 .dtags .tagbtn{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.13);color:#d8d8e2;border-radius:999px;padding:7px 13px;font-size:12.5px;min-height:36px}
-.dtags .tagbtn:hover{background:rgba(225,29,72,.18);border-color:rgba(225,29,72,.45);color:#fff}
+.dtags .tagbtn:hover{background:rgba(249,115,22,.18);border-color:rgba(249,115,22,.45);color:#fff}
 .actrow{gap:10px;margin:0 0 26px}
 .actrow .btn-dl{min-height:52px;border-radius:12px;font-size:15px}
 .actrow .btn-act{min-height:52px;border-radius:12px;background:rgba(255,255,255,.06)}
