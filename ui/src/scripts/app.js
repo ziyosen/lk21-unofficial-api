@@ -15,7 +15,7 @@ function esc(s){return String(s??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt
 /* Untuk nilai di dalam string JS berkutip tunggal pada onclick: entity HTML
    ter-decode sebelum JS jalan, jadi kutip/backslash harus dibuang, bukan di-escape. */
 function sq(s){return esc(String(s??'').replace(/['"\\]/g,''))}
-function img(m){const u=m.images||m.image;return u?esc('/img?u='+encodeURIComponent(u)):PLACE}
+function img(m){const u=m.images||m.image;return u?esc(API+'/img?u='+encodeURIComponent(u)):PLACE}
 function yr(m){return m.year&&m.year!=='N/A'?esc(m.year):''}
 function rt(m){if(!m.rating||m.rating==='N/A'||m.rating==='0')return '';const v=parseFloat(m.rating);return isFinite(v)?v.toFixed(1):esc(m.rating)}
 async function jget(u){const c=new AbortController();const t=setTimeout(()=>c.abort(),30000);try{const r=await fetch(API+u,{signal:c.signal});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}catch(e){if(e&&e.name==='AbortError')throw new Error('waktu habis (30 detik)');throw e}finally{clearTimeout(t)}}
@@ -255,7 +255,7 @@ async function go(kind){
       v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${umum.length} pilihan</p></div>
       <div class="chips">${umum.map(chip).join('')}</div>
       <div class="adult-sep" aria-hidden="true"></div>
-      <div class="pagehead" style="padding-top:6px"><h1>Dewasa <span class="adult-badge">18+</span></h1><p>Khusus dewasa, terpisah dari katalog umum · ${dewasa.length} pilihan</p></div>
+      <div class="pagehead" style="padding-top:6px"><h1>Dewasa <span class="adult-badge">18+</span></h1></div>
       <div class="chips">${dewasa.map(chipDewasa).join('')}</div>`;
     } else {
       v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${items.length} pilihan</p></div>
@@ -475,7 +475,7 @@ async function openDetail(slug, listTitleEnc){
    pertama diklik. Fire-and-forget, sekali per slug per sesi, timeout 10 dtk. */
 const __warmed=new Set();
 function warmPlay(slug){
-  if(!slug||__warmed.has(slug))return; __warmed.add(slug);
+  if(!slug||slug.startsWith('adult--')||__warmed.has(slug))return; __warmed.add(slug);
   try{ const c=new AbortController(); setTimeout(()=>{try{c.abort()}catch(e){}},10000);
     fetch(API+'/movies/'+encodeURIComponent(slug)+'/play',{signal:c.signal}).catch(()=>{});
   }catch(e){}
@@ -517,7 +517,7 @@ async function playMovie(slug, isRetry){
     const j=await jget(`/movies/${slug}/play`);
     st.textContent='▶ '+(j.title||'');
     if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
-    const srcDirect=j.direct||null, srcProxy=j.hls;
+    const srcDirect=j.direct||null, srcProxy=j.hls&&j.hls.startsWith('/')?API+j.hls:j.hls;
     window.__playingSlug=slug;
     const HLS_CFG={maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000,startFragPrefetch:true,levelLoadingMaxRetry:4,levelLoadingTimeOut:20000,maxBufferHole:0.5};
     const startSrc=(u)=>{

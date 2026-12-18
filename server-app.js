@@ -1383,8 +1383,7 @@ app.get("/movies/:slug/play", async (req, res) => {
             const p = await adultPlay(slug);
             if (!p) return res.status(404).json({ status: false, message: "Player tidak ditemukan" });
             registerSohibReferer(p.file, p.embed);
-            warmPlayCache(p.file);
-            return res.json({ status: true, title: p.title, poster: p.poster, hls: hlsUrl(p.file), direct: p.file, kind: "hls", provider: "adult", adult: true });
+            return res.json({ status: true, title: p.title, poster: p.poster, hls: hlsUrl(p.file), direct: null, kind: "hls", provider: "adult", adult: true });
         } catch (e) {
             return res.status(502).json({ status: false, message: "Sumber dewasa gagal: " + e.message });
         }
@@ -1758,6 +1757,7 @@ app.get("/hls", async (req, res) => {
     // konsistensi dengan kondisi probe, bukan syarat.
     const isVidcuy = /\.r2\.cdnvidcuy\.xyz$/i.test(h);
     const isIcefile = /\.icefile\.web\.id$/i.test(h);
+    const isRangeSeg = /(bezplay|barplay)\.xyz$|^amb[ae]r\./i.test(h);
     const ref = isIcefile
         ? (juraganRefererFor(u) || "https://tv54.juragan.film/")
         : (isVidcuy
@@ -1787,7 +1787,7 @@ app.get("/hls", async (req, res) => {
         const hlsUa = /(bezplay|barplay)\.xyz$|^amb[ae]r\./.test(h)
             ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             : "Mozilla/5.0";
-        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": hlsUa, "Referer": ref, ...((isVidcuy || isIcefile) && req.headers.range ? { "Range": req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
+        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": hlsUa, "Referer": ref, ...((isVidcuy || isIcefile || isRangeSeg) && req.headers.range ? { "Range": req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
         // Juraganfilm MP4 dingin (04 Des 2026, terbukti live): icefile
         // membalas 202 {"success":false,"code":202,"retryAfter":3} saat
         // file belum hangat di PoP Cloudflare yang melayani request itu
@@ -1870,7 +1870,7 @@ app.get("/hls", async (req, res) => {
         // fetch ganda = 2 koneksi berebut bandwidth, segmen jadi 3x lebih lambat)
         // Pre-warm: kalau segmen sudah di-cache (di-prefetch saat segmen
         // sebelumnya diminta), sajikan dari memori — tanpa fetch ke CDN.
-        const cached = segCacheGet(u);
+        const cached = req.headers.range ? null : segCacheGet(u);
         const ent = segIndex.get(u);
         if (ent) segWarmAhead(ent.list, ent.idx, 10);
         if (cached) {
@@ -1884,7 +1884,7 @@ app.get("/hls", async (req, res) => {
         // Kalau segmen sedang di-prefetch (mis. warm saat /play), tunggu
         // hasilnya daripada fetch ganda berebut bandwidth ke CDN lambat.
         // Prefetch gagal -> segInflight hilang -> lanjut fetch langsung.
-        if (segInflight.has(u)) {
+        if (!req.headers.range && segInflight.has(u)) {
             const t0 = Date.now();
             let waited = null;
             while (Date.now() - t0 < 30000) {
@@ -1903,7 +1903,7 @@ app.get("/hls", async (req, res) => {
         res.set("X-Zona-Cache", "MISS");
         // Sohib21 VIDCUY MP4: teruskan status 206 + header Range upstream
         // (tanpa ini respons selalu 200 dan seeking <video> rusak).
-        if (isVidcuy || isIcefile) {
+        if (isVidcuy || isIcefile || isRangeSeg) {
             res.status(r.status);
             for (const hn of ["content-range", "content-length", "accept-ranges"]) {
                 const hv = r.headers.get(hn);
