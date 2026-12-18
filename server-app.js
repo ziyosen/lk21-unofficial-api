@@ -1919,6 +1919,37 @@ app.get("/hls", async (req, res) => {
         res.set("Cache-Control", "public, max-age=86400");
         const reader = r.body.getReader();
         req.on("close", () => reader.cancel().catch(()=>{}));
+        // Juicycodes byte-range: upstream kadang membalas 206 file penuh
+        // walau Range diminta potongan kecil; hls.js lalu abort. Potong
+        // sendiri di proxy supaya respons persis Range yang diminta.
+        const rangeM = isRangeSeg && req.headers.range && /^bytes=(\d+)-(\d+)$/.exec(req.headers.range);
+        if (rangeM) {
+            const start = parseInt(rangeM[1], 10), end = parseInt(rangeM[2], 10);
+            const total = parseInt((r.headers.get("content-range") || "").split("/")[1], 10) || parseInt(r.headers.get("content-length"), 10);
+            const upRange = r.headers.get("content-range") || "";
+            if (!upRange.startsWith(`bytes ${start}-${end}/`)) {
+                res.status(206);
+                res.set("Content-Range", `bytes ${start}-${end}/${total || "*"}`);
+                res.set("Content-Length", String(end - start + 1));
+                res.set("Accept-Ranges", "bytes");
+                let pos = 0, sent = 0;
+                while (sent < end - start + 1) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    const chunkStart = pos, chunkEnd = pos + value.length - 1;
+                    pos += value.length;
+                    if (chunkEnd < start) continue;
+                    if (chunkStart > end) break;
+                    const slice = value.subarray(Math.max(0, start - chunkStart), Math.min(value.length, end - chunkStart + 1));
+                    if (!res.write(slice)) await new Promise(ok => res.once("drain", ok));
+                    sent += slice.length;
+                }
+                try { await reader.cancel(); } catch (e) {}
+                res.end();
+                hlsLog("seg-range-slice", u, 206, sent, end - start + 1);
+                return;
+            }
+        }
         // FAKE-200 guard (HLS-DEAD ext 04 Des 2026): dokumen error kecil
         // yang lolos sebagai 200 tanpa content-type json (mis. JSON
         // Streamtape 48B) — video asli tidak pernah berupa dokumen <1KB
