@@ -56,7 +56,13 @@ async function getAdultByCategory(category, page = 1) {
         if (s.status !== "fulfilled" || !s.value) continue;
         if ((s.value.total_pages || 0) > total_pages) total_pages = s.value.total_pages;
         for (const m of (s.value.movies || [])) {
-            if (!m.slug || m.slug === "N/A" || bySlug.has(m.slug)) continue;
+            if (!m.slug || m.slug === "N/A") continue;
+            if (bySlug.has(m.slug)) {
+                const old = bySlug.get(m.slug);
+                if ((!old.images || old.images === "N/A") && m.images && m.images !== "N/A") old.images = m.images;
+                if (!old.year) old.year = yearOf(m);
+                continue;
+            }
             bySlug.set(m.slug, {
                 slug: ADULT_PREFIX + m.slug,
                 title: m.title,

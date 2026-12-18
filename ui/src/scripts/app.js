@@ -15,7 +15,7 @@ function esc(s){return String(s??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt
 /* Untuk nilai di dalam string JS berkutip tunggal pada onclick: entity HTML
    ter-decode sebelum JS jalan, jadi kutip/backslash harus dibuang, bukan di-escape. */
 function sq(s){return esc(String(s??'').replace(/['"\\]/g,''))}
-function img(m){const u=m.images||m.image;return u?esc(API+'/img?u='+encodeURIComponent(u)):PLACE}
+function img(m){const u=m.images||m.image;return u&&u!=='N/A'&&/^https?:\/\//.test(u)?esc(API+'/img?u='+encodeURIComponent(u)):PLACE}
 function yr(m){return m.year&&m.year!=='N/A'?esc(m.year):''}
 function rt(m){if(!m.rating||m.rating==='N/A'||m.rating==='0')return '';const v=parseFloat(m.rating);return isFinite(v)?v.toFixed(1):esc(m.rating)}
 async function jget(u){const c=new AbortController();const t=setTimeout(()=>c.abort(),30000);try{const r=await fetch(API+u,{signal:c.signal});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}catch(e){if(e&&e.name==='AbortError')throw new Error('waktu habis (30 detik)');throw e}finally{clearTimeout(t)}}
@@ -522,7 +522,9 @@ async function playMovie(slug, isRetry){
     const HLS_CFG=slug.startsWith('adult--')?{}:{maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000,startFragPrefetch:true,levelLoadingMaxRetry:4,levelLoadingTimeOut:20000,maxBufferHole:0.5};
     const startSrc=(u)=>{
       if(/\.mp4(\?|$)/i.test(u)){v.src=u;v.play().catch(()=>{});return}
-      if(v.canPlayType('application/vnd.apple.mpegurl')){
+      /* Chrome/Android canPlayType HLS bisa "maybe" tapi native-nya abort
+         pada playlist byte-range Dewasa; paksa hls.js untuk adult--. */
+      if(!slug.startsWith('adult--')&&v.canPlayType('application/vnd.apple.mpegurl')){
         /* Native HLS (Safari): manifest/segmen proxy gagal → pindah ke direct
            sekali, posisi dipertahankan. */
         if(v._czNativeErr){ try{v.removeEventListener('error',v._czNativeErr)}catch(e){} }
@@ -583,7 +585,7 @@ async function playMovie(slug, isRetry){
       }else st.textContent='Browser ini tidak mendukung pemutar HLS';
     };
     const _u=srcProxy||srcDirect;
-    if(_u&&!/\.mp4(\?|$)/i.test(_u)&&!v.canPlayType('application/vnd.apple.mpegurl')&&!window.Hls){
+    if(_u&&!/\.mp4(\?|$)/i.test(_u)&&(slug.startsWith('adult--')||!v.canPlayType('application/vnd.apple.mpegurl'))&&!window.Hls){
       if(st) st.textContent='Memuat pemutar...';
       await loadHls();
     }
