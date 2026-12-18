@@ -519,7 +519,7 @@ async function playMovie(slug, isRetry){
     if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
     const srcDirect=j.direct||null, srcProxy=j.hls&&j.hls.startsWith('/')?API+j.hls:j.hls;
     window.__playingSlug=slug;
-    const HLS_CFG=slug.startsWith('adult--')?{maxBufferLength:30,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6}:{maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000,startFragPrefetch:true,levelLoadingMaxRetry:4,levelLoadingTimeOut:20000,maxBufferHole:0.5};
+    const HLS_CFG=slug.startsWith('adult--')?{}:{maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000,startFragPrefetch:true,levelLoadingMaxRetry:4,levelLoadingTimeOut:20000,maxBufferHole:0.5};
     const startSrc=(u)=>{
       if(/\.mp4(\?|$)/i.test(u)){v.src=u;v.play().catch(()=>{});return}
       if(v.canPlayType('application/vnd.apple.mpegurl')){
