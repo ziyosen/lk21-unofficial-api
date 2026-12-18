@@ -383,3 +383,42 @@ footer b{color:var(--acc);font-weight:800}
   .epswrap{padding:0 18px calc(34px + env(safe-area-inset-bottom))}
   .bigrating{font-size:40px}
 }
+
+/* ===== Responsive desktop/tablet/mode-desktop-HP (19 Des 2026, keluhan Bos) =====
+   Mode desktop di HP = viewport lebar (~980px) tapi sangat tinggi: hero 76vh
+   jadi raksasa/kosong dan bottom nav ikut tampil. Cap tinggi hero, bottom nav
+   hanya mobile, nav ringkas di lebar menengah. */
+.hero{min-height:clamp(540px,72svh,760px)}
+.hero-bg img{object-position:72% 18%}
+.hero-in{padding-bottom:128px}
+@media(min-width:761px){
+  .bottomnav{display:none}
+  footer{padding-bottom:36px}
+  .toast{bottom:24px}
+}
+@media(min-width:761px) and (max-width:1100px){
+  .navin{gap:14px;padding:0 16px}
+  .logo{font-size:20px}
+  .navlinks{display:flex;gap:13px;font-size:13px}
+  .sbox{width:158px;flex-shrink:1;min-width:120px;padding:7px 10px}
+  .hero{min-height:clamp(500px,58svh,620px);margin-bottom:-70px}
+  .hero-in{padding:0 18px 104px;gap:24px}
+  .hero-poster{width:158px}
+  .hero-txt h1{font-size:clamp(30px,4.6vw,44px)}
+  .hero-syn{font-size:14px;margin-bottom:18px}
+  .row-h{padding:0 16px}
+  .scroll{padding:6px 16px 14px;gap:12px}
+  .mcard,.skcard{width:148px}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));padding:0 16px 28px;gap:16px}
+  .pagehead,.chips{padding-left:16px;padding-right:16px}
+}
+@media(max-width:760px){
+  .hero{min-height:clamp(500px,64svh,640px)}
+  .hero-bg img{object-position:center 14%}
+  .hero-in{padding-left:16px;padding-right:16px;padding-bottom:118px}
+}
+@media(min-width:761px) and (max-height:600px){
+  .hero{min-height:480px}
+  .hero-in{padding-bottom:92px}
+  .hero-poster{width:140px}
+}
