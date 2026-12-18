@@ -410,7 +410,7 @@ async function openDetail(slug, listTitleEnc){
         <button onclick="reportCurrent()" aria-label="Laporkan masalah"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h13l-2.5 4L18 12H5" fill="currentColor" stroke="none"/></svg> Reports</button>
         <button onclick="openTrailer()" aria-label="Trailer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z" fill="currentColor"/></svg> Trailer</button>
       </div>
-      <button class="playerbar" onclick="playMovie('${sq(playSlug)}')" aria-label="Ganti player / muat ulang player">${ICO.monitorPlay}<span>MUAT ULANG PLAYER</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      <button class="playerbar" onclick="playMovie('${sq(playSlug)}')" aria-label="Ganti player / muat ulang player">${ICO.monitorPlay}<span>Muat ulang player</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
       <div class="vstatus" id="vstatus" style="padding:0 16px 12px;background:#050507"></div>
     </div>
     <div class="detailbody">
@@ -424,21 +424,21 @@ async function openDetail(slug, listTitleEnc){
               ${m.duration&&m.duration!=='N/A'?`<span class="dpill">${esc(m.duration)}</span>`:''}
               ${isSeries&&totalEps?`<span class="dpill">${totalEps} Episode</span>`:''}
               ${m.status&&m.status!=='N/A'?`<span class="dpill">${esc(m.status)}</span>`:''}
-              ${m.release&&m.release!=='N/A'?`<span class="dpill">${esc(m.release)}</span>`:''}
-            </div>
-            <div class="tags">
-              ${m.country&&m.country!=='N/A'?`<button class="tagbtn" onclick="tagGoCountry('${esc(String(m.country).replace(/'/g,"\\'"))}')">${esc(m.country)}</button>`:''}
-              ${(Array.isArray(m.genres)?m.genres:String(m.genres||'').split(',')).filter(g=>g&&g.trim()&&g.trim()!=='N/A').map(g=>`<button class="tagbtn" onclick="closeDetail();goCat('/movies/genre/${encodeURIComponent(g.trim().toLowerCase().replace(/ /g,'-'))}','Genre — ${sq(g.trim())}',1)">${esc(g.trim())}</button>`).join('')}
+              ${m.release&&m.release!=='N/A'&&String(m.release)!==String(yr(m))?`<span class="dpill">${esc(m.release)}</span>`:''}
             </div>
           </div>
         </div>
-        <h3 class="synhead">Sinopsis</h3>
-        <div class="msyn">${esc(synTampil)}</div>
+        <div class="tags dtags">
+          ${m.country&&m.country!=='N/A'?`<button class="tagbtn" onclick="tagGoCountry('${esc(String(m.country).replace(/'/g,"\\'"))}')">${esc(m.country)}</button>`:''}
+          ${(Array.isArray(m.genres)?m.genres:String(m.genres||'').split(',')).filter(g=>g&&g.trim()&&g.trim()!=='N/A').map(g=>`<button class="tagbtn" onclick="closeDetail();goCat('/movies/genre/${encodeURIComponent(g.trim().toLowerCase().replace(/ /g,'-'))}','Genre — ${sq(g.trim())}',1)">${esc(g.trim())}</button>`).join('')}
+        </div>
         <div class="actrow">
           <button class="btn-dl" onclick="playMovie('${sq(playSlug)}')"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>${isSeries?'Putar Episode 1':'Putar Sekarang'}</span></button>
           <button class="btn-act" onclick="shareCurrent()">${ICO.share}<span>Share</span></button>
           <button class="btn-act ${isSaved?'saved':''}" id="saveBtn" onclick="toggleSaveCurrent()">${isSaved?ICO.check+ '<span>Tersimpan</span>':ICO.bookmark+'<span>Save</span>'}</button>
         </div>
+        <h3 class="synhead">Sinopsis</h3>
+        <div class="msyn">${esc(synTampil)}</div>
         <div class="ratingbox">
           <div class="ratingtop">
             <div class="bigrating">${ratingNum?ratingNum.toFixed(1):'-'}</div>
@@ -462,7 +462,7 @@ async function openDetail(slug, listTitleEnc){
         </dl>
         <div class="toast" id="detailToast"></div>
     </div>
-    ${eps.length?`<div style="padding:0 26px 26px"><div class="eps"><h3 class="inline-ico">${ICO.monitorPlay}Daftar Episode (${totalEps})</h3>${seasonNums.length>1?`<select id="seasonSel" class="seasonsel" onchange="setSeasonZona(this.value)" aria-label="Pilih season">${seasonNums.map(s=>`<option value="${s}" ${s===activeSeason?'selected':''}>Season ${s} dari ${seasonNums.length}</option>`).join('')}</select>`:''}<div class="eplist" id="epGrid">${(epGroups[activeSeason]||[]).map(tombolEp).join('')}</div></div></div>`:''}`;
+    ${eps.length?`<div class="epswrap"><div class="eps"><h3 class="inline-ico">${ICO.monitorPlay}Daftar Episode (${totalEps})</h3>${seasonNums.length>1?`<select id="seasonSel" class="seasonsel" onchange="setSeasonZona(this.value)" aria-label="Pilih season">${seasonNums.map(s=>`<option value="${s}" ${s===activeSeason?'selected':''}>Season ${s} dari ${seasonNums.length}</option>`).join('')}</select>`:''}<div class="eplist" id="epGrid">${(epGroups[activeSeason]||[]).map(tombolEp).join('')}</div></div></div>`:''}`;
   }catch(e){
     sh.innerHTML=`<button class="mclose" onclick="closeDetail()" aria-label="Tutup detail">${ICO.close}</button><div class="empty">Gagal memuat detail: ${esc(e.message)}</div>`;
   }

@@ -337,3 +337,49 @@ footer b{color:var(--acc);font-weight:800}
 .mposter{aspect-ratio:2/3;background:var(--card2)}
 .mposter img{width:100%;height:100%;object-fit:cover}
 @media(hover:none){.mcard:hover{transform:none}.mcard:hover .pw img{transform:none}}
+/* ===== Player/detail lega (19 Des 2026, keluhan Bos: terlalu sumpek) ===== */
+.sheet{position:relative;box-shadow:none}
+.mclose{position:absolute;top:12px;right:12px;margin:0;float:none;width:44px;height:44px;background:rgba(0,0,0,.72)}
+.playertools{display:grid;grid-template-columns:repeat(3,1fr);gap:0;padding:4px 8px}
+.playertools button{justify-content:center;min-height:48px;padding:10px 4px;border-radius:10px}
+.playertools button+button{border-left:1px solid rgba(255,255,255,.07)}
+.playerbar{padding:13px 18px;font-size:13.5px;font-weight:700;letter-spacing:0;background:#111118}
+.detailbody{padding:26px 28px 30px}
+.dhead{gap:22px;margin-bottom:16px}
+.dposter{width:116px;box-shadow:none}
+.dheadinfo{padding-top:6px}
+.detailbody h2{font-size:27px;margin-bottom:12px}
+.dmeta{gap:8px;margin-bottom:0}
+.dpill{padding:6px 12px;font-size:12.5px}
+.dtags{gap:8px;margin:0 0 20px}
+.dtags .tagbtn{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.13);color:#d8d8e2;border-radius:999px;padding:7px 13px;font-size:12.5px;min-height:36px}
+.dtags .tagbtn:hover{background:rgba(225,29,72,.18);border-color:rgba(225,29,72,.45);color:#fff}
+.actrow{gap:10px;margin:0 0 26px}
+.actrow .btn-dl{min-height:52px;border-radius:12px;font-size:15px}
+.actrow .btn-act{min-height:52px;border-radius:12px;background:rgba(255,255,255,.06)}
+.synhead{font-size:16px;margin-bottom:10px}
+.msyn{font-size:15px;line-height:1.8;color:#c9c9d4;margin-bottom:28px}
+.ratingbox{padding-top:22px}
+.epswrap{padding:0 28px 30px}
+.eps{margin-top:0;padding-top:20px}
+.eplist{gap:10px}
+@media(max-width:620px){
+  #modal{padding:0}
+  .sheet{border-radius:0;border:0;min-height:100%}
+  .playertools{padding:2px 4px}
+  .playertools button{font-size:12.5px;gap:6px}
+  .playerbar{padding:12px 16px}
+  .detailbody{padding:22px 18px 34px}
+  .dhead{gap:16px;margin-bottom:14px}
+  .dposter{width:84px;border-radius:10px}
+  .dheadinfo{padding-top:2px}
+  .detailbody h2{font-size:21px;line-height:1.25;margin-bottom:10px}
+  .dpill{padding:5px 10px;font-size:12px}
+  .dtags{margin-bottom:18px}
+  .actrow{margin-bottom:24px}
+  .actrow .btn-dl{flex-basis:100%}
+  .actrow .btn-act{flex:1;justify-content:center}
+  .msyn{font-size:14.5px;line-height:1.78}
+  .epswrap{padding:0 18px calc(34px + env(safe-area-inset-bottom))}
+  .bigrating{font-size:40px}
+}
