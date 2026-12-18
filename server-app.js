@@ -1846,14 +1846,23 @@ app.get("/hls", async (req, res) => {
             // ambil langsung ke upstream (CORS *, tanpa cek Referer);
             // yang lain tetap lewat /hls?u= (tokenized / belum teruji).
             const directSegs = segList.length > 0 && segList.every(isDirectSegUrl);
+            let pendingRange = null;
             txt = txt.split("\n").map(line => {
                 const t = line.trim();
+                const br = /^#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?/.exec(t);
+                if (br) pendingRange = { len: parseInt(br[1], 10), off: parseInt(br[2] || "0", 10) };
                 if (!t || t.startsWith("#")) {
                     // rewrite URI="..." di tag
                     return line.replace(/URI="([^"]+)"/g, (_, x) => { const abs = new URL(x, base).toString(); return isDirectSegUrl(abs) ? 'URI="' + abs + '"' : 'URI="/hls?u=' + encodeURIComponent(abs) + '"'; });
                 }
                 const abs = new URL(t, base).toString();
-                return isDirectSegUrl(abs) ? abs : "/hls?u=" + encodeURIComponent(abs);
+                if (isDirectSegUrl(abs)) { pendingRange = null; return abs; }
+                // hls.js meminta bytes=0- untuk segmen byte-range, jadi
+                // range playlist ditanam ke URL proxy agar proxy memotong
+                // persis; tag BYTERANGE dibiarkan untuk player native.
+                const zr = pendingRange ? "&zr=" + pendingRange.off + "-" + (pendingRange.off + pendingRange.len - 1) : "";
+                pendingRange = null;
+                return "/hls?u=" + encodeURIComponent(abs) + zr;
             }).join("\n");
             if (segList.length) {
                 for (let i = 0; i < segList.length; i++) segIndex.set(segList[i], { list: segList, idx: i });
@@ -1922,7 +1931,7 @@ app.get("/hls", async (req, res) => {
         // Juicycodes byte-range: upstream kadang membalas 206 file penuh
         // walau Range diminta potongan kecil; hls.js lalu abort. Potong
         // sendiri di proxy supaya respons persis Range yang diminta.
-        const rangeM = isRangeSeg && req.headers.range && /^bytes=(\d+)-(\d+)$/.exec(req.headers.range);
+        const rangeM = isRangeSeg && ((req.query.zr && /^(\d+)-(\d+)$/.exec(req.query.zr)) || (req.headers.range && /^bytes=(\d+)-(\d+)$/.exec(req.headers.range)));
         if (rangeM) {
             const start = parseInt(rangeM[1], 10), end = parseInt(rangeM[2], 10);
             const total = parseInt((r.headers.get("content-range") || "").split("/")[1], 10) || parseInt(r.headers.get("content-length"), 10);
