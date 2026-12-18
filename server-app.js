@@ -1787,7 +1787,7 @@ app.get("/hls", async (req, res) => {
         const hlsUa = /(bezplay|barplay)\.xyz$|^amb[ae]r\./.test(h)
             ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             : "Mozilla/5.0";
-        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": hlsUa, "Referer": ref, ...((isVidcuy || isIcefile || isRangeSeg) && req.headers.range ? { "Range": req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
+        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": hlsUa, "Referer": ref, ...((isVidcuy || isIcefile || isRangeSeg) && (req.query.zr || req.headers.range) ? { "Range": req.query.zr ? "bytes=" + req.query.zr : req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
         // Juraganfilm MP4 dingin (04 Des 2026, terbukti live): icefile
         // membalas 202 {"success":false,"code":202,"retryAfter":3} saat
         // file belum hangat di PoP Cloudflare yang melayani request itu
@@ -1867,7 +1867,7 @@ app.get("/hls", async (req, res) => {
             if (segList.length) {
                 for (let i = 0; i < segList.length; i++) segIndex.set(segList[i], { list: segList, idx: i });
                 if (segIndex.size > 20000) { for (const k of segIndex.keys()) { segIndex.delete(k); if (segIndex.size <= 15000) break; } }
-                if (!directSegs) segWarmAhead(segList, -1, 10); // panaskan 10 segmen pertama playlist
+                if (!directSegs && !txt.includes("&zr=")) segWarmAhead(segList, -1, 10); // byte-range: jangan prefetch file penuh
             }
             m3u8CacheSet(u, txt, segList, directSegs);
             res.set("Content-Type", "application/vnd.apple.mpegurl");
@@ -1881,7 +1881,7 @@ app.get("/hls", async (req, res) => {
         // sebelumnya diminta), sajikan dari memori — tanpa fetch ke CDN.
         const cached = req.headers.range ? null : segCacheGet(u);
         const ent = segIndex.get(u);
-        if (ent) segWarmAhead(ent.list, ent.idx, 10);
+        if (ent && !req.query.zr) segWarmAhead(ent.list, ent.idx, 10);
         if (cached) {
             hlsLog("seg-cache", u, 200, cached.buf.length, null);
             res.set("Content-Type", cached.ct);
