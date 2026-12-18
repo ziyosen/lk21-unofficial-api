@@ -1,0 +1,14 @@
+{
+  "name": "zona-cinema-ui",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build && rm -f ../public/content-assets.mjs ../public/content-modules.mjs && base64 -d public/og.png.b64 > ../public/og.png",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "astro": "^5.0.0"
+  }
+}
