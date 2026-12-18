@@ -1924,7 +1924,7 @@ app.get("/hls", async (req, res) => {
         // video/mp2t bila tipenya bukan media, biar player HP ketat tetap terima
         const isMedia = /^(video|audio)\//.test(ctUp) || ctUp.includes("octet-stream");
         const fallbackCt = /\.mp4(\?|$)/i.test(u) ? "video/mp4" : "video/mp2t";
-        res.set("Content-Type", isMedia ? ctUp : fallbackCt);
+        res.set("Content-Type", req.query.zr ? "video/mp2t" : (isMedia ? ctUp : fallbackCt));
         res.set("Cache-Control", "public, max-age=86400");
         const reader = r.body.getReader();
         req.on("close", () => reader.cancel().catch(()=>{}));
