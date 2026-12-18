@@ -422,3 +422,11 @@ footer b{color:var(--acc);font-weight:800}
   .hero-in{padding-bottom:92px}
   .hero-poster{width:140px}
 }
+
+/* Dewasa 18+ terpisah di halaman Genre (19 Des 2026) */
+.adult-sep{max-width:1500px;margin:4px auto 18px;border-top:1px solid var(--bord)}
+.adult-badge{display:inline-flex;vertical-align:middle;background:var(--grad);color:#fff;border-radius:8px;font-size:.52em;font-weight:900;padding:3px 9px;letter-spacing:.5px}
+.chip-adult{display:inline-flex;align-items:center;gap:8px;min-height:44px}
+.chip-18{background:var(--grad);color:#fff;border-radius:6px;font-size:10.5px;font-weight:900;padding:2px 7px}
+.bdg.adult{top:8px;right:8px;background:var(--grad);color:#fff;letter-spacing:.5px}
+.dpill.adult{background:var(--grad);border-color:transparent;color:#fff;font-weight:900}

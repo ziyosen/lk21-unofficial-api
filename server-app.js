@@ -12,6 +12,7 @@ const { wpTitleBySlug, zonafilmStream, wpSlugByTitle } = require("./scrapper/mov
 const { sohib21Resolve, registerSohibReferer, sohib21RefererFor } = require("./scrapper/movies/sohib21"); // sohib21 (prototype 04 Des 2026)
 const { juraganfilmResolve, registerJuraganReferer, juraganRefererFor } = require("./scrapper/movies/juraganfilm"); // juraganfilm (prototype 04 Des 2026)
 const { bandarResolve } = require("./scrapper/movies/bandar"); // bandar (prototype 04 Des 2026)
+const { isAdultSlug, getAdultByCategory, getAdultSourceSlugs, adultStream, adultPlay } = require("./scrapper/movies/adult"); // Dewasa 18+ terpisah (19 Des 2026)
 const cors = require("cors");
 const morgan = require("morgan");
 require("dotenv").config();
@@ -1375,6 +1376,19 @@ function playLog(event, slug, extra) {
 
 app.get("/movies/:slug/play", async (req, res) => {
     const slug = req.params.slug;
+    // Dewasa 18+: resolve fresh tiap klik (token HLS juicycodes pendek),
+    // tidak masuk play-cache umum.
+    if (isAdultSlug(slug)) {
+        try {
+            const p = await adultPlay(slug);
+            if (!p) return res.status(404).json({ status: false, message: "Player tidak ditemukan" });
+            registerSohibReferer(p.file, p.embed);
+            warmPlayCache(p.file);
+            return res.json({ status: true, title: p.title, poster: p.poster, hls: hlsUrl(p.file), direct: p.file, kind: "hls", provider: "adult", adult: true });
+        } catch (e) {
+            return res.status(502).json({ status: false, message: "Sumber dewasa gagal: " + e.message });
+        }
+    }
     playLog("request", slug, "fresh=" + (req.query.fresh ? 1 : 0));
     if (!req.query.fresh) {
         const hit = playCacheGet(slug);
@@ -1689,7 +1703,7 @@ app.get("/img", async (req, res) => {
     const u = req.query.u;
     if (!u || !/^https?:\/\//.test(u)) return res.status(400).end("bad url");
     let h; try { h = new URL(u).hostname; } catch { return res.status(400).end("bad url"); }
-    if (!/(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|^159\.223\.68\.21$/.test(h)) return res.status(403).end("host tidak diizinkan");
+    if (!/(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|(^|\.)lk21movie\.mom$|(^|\.)tompkinsworkforceny\.org$|(^|\.)nontonfilm21\.live$|^159\.223\.68\.21$/.test(h)) return res.status(403).end("host tidak diizinkan");
     try {
         const r = await fetch(u, { signal: AbortSignal.timeout(20000), headers: { "User-Agent": "Mozilla/5.0", "Referer": new URL(u).origin + "/" } });
         if (!r.ok) return res.status(502).end("upstream " + r.status);
@@ -1749,7 +1763,7 @@ app.get("/hls", async (req, res) => {
         : (isVidcuy
         ? (sohib21RefererFor(u) || "https://vidcuy.xyz/")
         : ((/\.sssrr\.org$/.test(h)) ? (sohib21RefererFor(u) || "")
-        : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/"))))));
+        : ((/(bezplay|barplay)\.xyz$/.test(h)) ? (sohib21RefererFor(u) || "https://" + h.replace(/^[^.]+\./, "") + "/") : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/")))))));
     // m3u8 dari cache (playlist VOD statis, TTL 5 mnt) — hemat ~3-4 dtk
     // per playlist. Tetap panaskan 10 segmen pertama dari segList tersimpan.
     if (u.includes(".m3u8")) {
@@ -1768,7 +1782,12 @@ app.get("/hls", async (req, res) => {
         // bukan 30 dtk — streaming progresif satu film berlangsung lama,
         // abort 30 dtk akan memotong putaran di tengah jalan. Req close
         // dari player tetap membatalkan reader (lihat bawah).
-        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref, ...((isVidcuy || isIcefile) && req.headers.range ? { "Range": req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
+        // Juicycodes (bezplay/barplay): token HLS terikat UA Chrome penuh,
+        // UA pendek "Mozilla/5.0" dibalas 401.
+        const hlsUa = /(bezplay|barplay)\.xyz$|^amb[ae]r\./.test(h)
+            ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            : "Mozilla/5.0";
+        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": hlsUa, "Referer": ref, ...((isVidcuy || isIcefile) && req.headers.range ? { "Range": req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
         // Juraganfilm MP4 dingin (04 Des 2026, terbukti live): icefile
         // membalas 202 {"success":false,"code":202,"retryAfter":3} saat
         // file belum hangat di PoP Cloudflare yang melayani request itu
@@ -1971,6 +1990,10 @@ function streamCacheSend(req, res, out) {
 
 app.get("/movies/:slug/stream", async (req, res) => {
     try {
+        if (isAdultSlug(req.params.slug)) {
+            const stream = await adultStream(req.params.slug);
+            return res.json({ status: true, developers: Developers, result: stream });
+        }
         const scHit = streamCacheGet(req.params.slug);
         if (scHit) return res.json(scHit);
         const negStream = negGet("stream:" + req.params.slug, req.query.fresh);
@@ -2059,9 +2082,15 @@ app.get("/movies/:slug/stream", async (req, res) => {
 // denylist gagal/kosong, tetap saring via label genre.
 async function dropAdult(items) {
     let adultSet = null;
-    try { adultSet = await getAdultSlugs(); } catch (e) { adultSet = null; }
-    if (adultSet && adultSet.size) return (items || []).filter((m) => m && !adultSet.has(m.slug) && !isAdultGenreLabel(m.genre));
-    return (items || []).filter((m) => m && !isAdultGenreLabel(m.genre));
+    try {
+        const [a, b] = await Promise.allSettled([getAdultSlugs(), getAdultSourceSlugs()]);
+        adultSet = new Set([
+            ...(a.status === "fulfilled" ? a.value : []),
+            ...(b.status === "fulfilled" ? b.value : []),
+        ]);
+    } catch (e) { adultSet = null; }
+    if (adultSet && adultSet.size) return (items || []).filter((m) => m && !isAdultSlug(m.slug) && !adultSet.has(m.slug) && !isAdultGenreLabel(m.genre));
+    return (items || []).filter((m) => m && !isAdultSlug(m.slug) && !isAdultGenreLabel(m.genre));
 }
 
 app.get("/search", async (req, res) => {
@@ -2166,6 +2195,23 @@ app.get("/movies/countries", async (_, res) => {
     }
 });
 
+/* Dewasa 18+ terpisah (19 Des 2026): satu-satunya pintu katalog semi.
+   UI hanya menautkan ini dari halaman Genre -> Dewasa 18+. */
+app.get("/movies/adult/:category", async (req, res) => {
+    try {
+        const page = parseInt(req.query.page) || 1;
+        const ck = "movies-adult:" + req.params.category + ":" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const { total_pages, movies } = await getAdultByCategory(req.params.category, page);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: movies };
+        __cacheSet(ck, out);
+        res.json(out);
+    } catch (err) {
+        res.status(err.status || 500).json({ status: false, developers: Developers, message: err.message });
+    }
+});
+
 app.get("/movies/genre/:genre", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
@@ -2185,7 +2231,7 @@ app.get("/movies/year/:year", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const { total_pages, movies } = await getMovieByYears(req.params.year, page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: movies });
+        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) });
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -2195,7 +2241,7 @@ app.get("/movies/country/:country", async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const { total_pages, movies } = await getMovieByCountry(req.params.country, page);
-        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: movies });
+        res.json({ status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) });
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: err.message });
     }
@@ -2211,7 +2257,7 @@ app.get("/series/maraton-drakor", async (req, res) => {
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await getNontondramaListing(page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
@@ -2278,7 +2324,7 @@ app.get("/series/genre/:genre", async (req, res) => {
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await getSeriesByGenre(req.params.genre, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
@@ -2306,7 +2352,7 @@ app.get("/series/country/:country", async (req, res) => {
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await getSeriesByCountry(req.params.country, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
@@ -2334,7 +2380,7 @@ app.get("/series/year/:year", async (req, res) => {
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await getSeriesByYears(req.params.year, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
@@ -2349,7 +2395,7 @@ app.get("/series/latest", async (req, res) => {
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await latestSeries(page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
@@ -2369,7 +2415,7 @@ app.get("/series/featured", async (req, res) => {
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await latestSeries(page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
@@ -2384,7 +2430,7 @@ app.get("/series/updated", async (req, res) => {
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
         const { total_pages, series } = await latestSeries(page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: series };
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {

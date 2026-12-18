@@ -39,7 +39,7 @@ function card(m,rank){
       ${rank?`<span class="bdg n">${rank}</span>`:''}
       <img loading="lazy" decoding="async" width="172" height="258" alt="${esc(m.title)}" src="${img(m)}" onerror="this.onerror=null;this.src='${PLACE}'">
       ${rt(m)?`<span class="bdg r">${ICO.star}${rt(m)}</span>`:''}
-      ${m.quality&&m.quality!=='N/A'?`<span class="bdg q">${esc(m.quality)}</span>`:''}
+      ${m.adult?'<span class="bdg adult">18+</span>':(m.quality&&m.quality!=='N/A'?`<span class="bdg q">${esc(m.quality)}</span>`:'')}
       <div class="hovplay"><div class="pb"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></div></div>
     </div>
     <div class="htxt"><h3>${esc(m.title)}</h3><p>${[yr(m),esc(Array.isArray(m.genre)?m.genre.join(', '):m.genre)].filter(Boolean).join(' · ')||'&nbsp;'}</p></div>
@@ -240,15 +240,23 @@ async function go(kind){
     const d=await jget(cfg.api);
     const seen=new Set(); const items=(d.results||[]).filter(x=>!seen.has(x.href)&&seen.add(x.href));
     const chip=x=>`<button class="chip" onclick="goCat('${cfg.mk(x.href)}','${esc(cfg.head+' — '+x.name).replace(/'/g,"\\'")}')">${esc(x.name)}</button>`;
-    // Genre dewasa (18+/semi) punya rumah tersendiri — dipisah dari genre umum (02 Des 2026).
+    // Dewasa 18+ terpisah (19 Des 2026, Bos): hanya di halaman Genre,
+    // di bawah genre umum. Film semi tidak masuk beranda/search/katalog
+    // umum — satu-satunya pintu lewat tiga chip ini.
     if(kind==='genre'){
       const ADULT=['18','adult','semi','semi-jepang','semi-philippines','semi-korea','terlarang'];
-      const dewasa=items.filter(x=>ADULT.includes(String(x.href||'').toLowerCase()));
       const umum=items.filter(x=>!ADULT.includes(String(x.href||'').toLowerCase()));
+      const dewasa=[
+        {href:'semi-jepang',name:'Semi Jepang'},
+        {href:'semi-korea',name:'Semi Korea'},
+        {href:'semi-philippines',name:'Semi Philippines'},
+      ];
+      const chipDewasa=x=>`<button class="chip chip-adult" onclick="goCat('/movies/adult/${x.href}','Dewasa 18+ — ${x.name}',1)"><span class="chip-18">18+</span>${x.name}</button>`;
       v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${umum.length} pilihan</p></div>
       <div class="chips">${umum.map(chip).join('')}</div>
-      ${dewasa.length?`<div class="pagehead" style="padding-top:26px"><h1>18+ / Dewasa</h1><p>Khusus dewasa · ${dewasa.length} pilihan</p></div>
-      <div class="chips">${dewasa.map(chip).join('')}</div>`:''}`;
+      <div class="adult-sep" aria-hidden="true"></div>
+      <div class="pagehead" style="padding-top:6px"><h1>Dewasa <span class="adult-badge">18+</span></h1><p>Khusus dewasa, terpisah dari katalog umum · ${dewasa.length} pilihan</p></div>
+      <div class="chips">${dewasa.map(chipDewasa).join('')}</div>`;
     } else {
       v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${items.length} pilihan</p></div>
       <div class="chips">${items.map(chip).join('')}</div>`;
@@ -411,6 +419,7 @@ async function openDetail(slug, listTitleEnc){
           <div class="dheadinfo">
             <h2>${esc(displayTitle)} ${yr(m)?`<span class="dyear">(${yr(m)})</span>`:''}</h2>
             <div class="dmeta">
+              ${String(slug).startsWith('adult--')?'<span class="dpill adult">18+</span>':''}
               ${ratingNum?`<span class="dpill gold">${ICO.star}${ratingNum.toFixed(1)}</span>`:''}
               ${m.quality&&m.quality!=='N/A'?`<span class="dpill">${esc(m.quality)}</span>`:''}
               ${m.duration&&m.duration!=='N/A'?`<span class="dpill">${esc(m.duration)}</span>`:''}
