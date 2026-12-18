@@ -189,6 +189,9 @@ footer b{color:var(--acc);font-weight:800}
 .footlogo b{background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
 .footcred{color:#8a8a97}
 .footcred b{color:#c9c9d3}
+.footdmca{margin-top:9px}
+.footdmca a{display:inline-block;padding:6px 4px;color:#a8a8b5;font-weight:700;text-decoration:none}
+.footdmca a:hover,.footdmca a:focus-visible{color:#fff;text-decoration:underline;text-underline-offset:3px}
 
 /* ===== BOTTOM NAVIGATION (Home, Movies, Negara, Genre, Tahun) ===== */
 .bottomnav{position:fixed;top:auto;left:0;right:0;bottom:0;height:auto;z-index:90;background:rgba(13,13,18,.94);border-top:1px solid var(--bord);display:grid;grid-template-columns:repeat(5,1fr);padding:6px 4px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -10px 30px rgba(0,0,0,.45)}
