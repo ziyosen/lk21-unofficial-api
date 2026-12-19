@@ -129,13 +129,13 @@ async function sharerHls(slug) {
 async function isStreamAlive(fileUrl) {
     const headers = { "User-Agent": "Mozilla/5.0", "Referer": "https://vidara.to/" };
     try {
-        const r = await fetch(fileUrl, { signal: AbortSignal.timeout(3000), method: "HEAD", headers, redirect: "follow" });
+        const r = await fetchChecked(fileUrl, { signal: AbortSignal.timeout(3000), method: "HEAD", headers });
         if (r.status >= 200 && r.status < 400) return true;
         if (r.status === 405 || r.status === 501) throw new Error("head-not-allowed");
         return false;
     } catch (e) {
         try {
-            const r2 = await fetch(fileUrl, { signal: AbortSignal.timeout(3000), headers: { ...headers, "Range": "bytes=0-1023" }, redirect: "follow" });
+            const r2 = await fetchChecked(fileUrl, { signal: AbortSignal.timeout(3000), headers: { ...headers, "Range": "bytes=0-1023" } });
             return r2.status >= 200 && r2.status < 400;
         } catch (e2) { return false; }
     }
@@ -416,10 +416,41 @@ app.use((req, res, next) => {
     res.set("X-Content-Type-Options", "nosniff");
     res.set("Referrer-Policy", "no-referrer");
     res.set("X-Frame-Options", "SAMEORIGIN");
+    // CSP parsial saja: UI memakai inline onclick/style, script-src ketat
+    // akan mematikan UI. frame-ancestors/object/base tetap dikunci.
+    res.set("Content-Security-Policy", "frame-ancestors 'self'; object-src 'none'; base-uri 'self'");
+    res.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
     next();
 });
 const corsOrigins = (process.env.CORS_ORIGINS || "https://zone-cinema.xinquins.de5.net,https://nonton.xinquins.de5.net").split(",").map((x) => x.trim());
 app.use(cors({ origin: (origin, cb) => cb(null, !origin || corsOrigins.includes(origin)) }));
+
+/* Validasi input (audit keamanan 20 Des 2026): slug/genre/negara/kategori
+   hanya pola slug WP; page 1..100; query pencarian maks 100 char.
+   Tanpa ini slug %2e%2e%2f... diteruskan ke URL upstream (path traversal
+   di host sumber) dan page=999999 memicu scrape halaman sampah. */
+const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/;
+function validPage(req, res) {
+    if (req.query.page === undefined) return 1;
+    const raw = String(req.query.page);
+    if (!/^\d{1,3}$/.test(raw)) { res.status(400).json({ status: false, message: "Parameter page tidak valid" }); return null; }
+    const page = parseInt(raw, 10);
+    if (page < 1 || page > 100) { res.status(400).json({ status: false, message: "Parameter page tidak valid" }); return null; }
+    return page;
+}
+for (const k of ["slug", "genre", "country", "category"]) {
+    app.param(k, (req, res, next, val) => SLUG_RE.test(val) ? next()
+        : res.status(400).json({ status: false, message: "Parameter tidak valid" }));
+}
+app.param("year", (req, res, next, val) => /^(19|20)\d{2}$/.test(val) ? next()
+    : res.status(400).json({ status: false, message: "Parameter tidak valid" }));
+/* ?fresh=1 melewati cache dan memicu resolve/scrape mahal: batasi per IP.
+   Tanpa fresh tidak dibatasi di sini (cache hit murah, semaphore /play
+   tetap menjaga resolve dingin). */
+function freshRateLimit(req, res) {
+    if (!req.query.fresh) return true;
+    return rateLimit(req, res, 20, 60000);
+}
 if (process.env.NODE_ENV !== "production") {
     app.use(morgan("dev"));
 }
@@ -1308,7 +1339,7 @@ async function resolveMoviePlayInner(slug, opts) {
         warmPlayCache(verJson.fileUrl); // head start: panaskan segmen sebelum player minta
         return { code: 200, body: { status: true, title: verJson.title, poster: verJson.poster, hls: hlsUrl(verJson.fileUrl), direct: verJson.fileUrl } };
     } catch (err) {
-        return { code: 500, body: { status: false, message: err.message } };
+        return { code: 500, body: { status: false, message: "Terjadi kesalahan di server, coba lagi nanti" } };
     }
 }
 
@@ -1396,6 +1427,7 @@ function adultPlayCached(slug, fresh) {
 }
 
 app.get("/movies/:slug/play", async (req, res) => {
+    if (!freshRateLimit(req, res)) return;
     const slug = req.params.slug;
     if (isAdultSlug(slug)) {
         try {
@@ -1403,7 +1435,7 @@ app.get("/movies/:slug/play", async (req, res) => {
             if (!p) return res.status(404).json({ status: false, message: "Player tidak ditemukan" });
             return res.json({ status: true, title: p.title, poster: p.poster, hls: hlsUrl(p.file), direct: null, kind: "hls", provider: "adult", adult: true });
         } catch (e) {
-            return res.status(502).json({ status: false, message: "Sumber dewasa gagal: " + e.message });
+            console.error("[adult play]", e && e.message); return res.status(502).json({ status: false, message: "Sumber dewasa gagal, coba lagi nanti" });
         }
     }
     playLog("request", slug, "fresh=" + (req.query.fresh ? 1 : 0));
@@ -1561,11 +1593,58 @@ app.get("/movies/:slug/play", async (req, res) => {
 // server sendiri dapat dari vidara.to yang masuk; kedaluwarsa 8 jam.
 const dynamicHosts = new Map();
 function isPrivateHost(h) {
-    h = String(h || "").toLowerCase();
-    return h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")
-        || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)
-        || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^169\.254\./.test(h)
-        || h === "::1" || h.startsWith("[::1") || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd");
+    h = String(h || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")
+        || h.endsWith(".internal") || h.endsWith(".home.arpa")) return true;
+    // IPv6: loopback, unspecified, link-local fe80::/10, ULA fc00::/7,
+    // dan IPv4-mapped ::ffff:a.b.c.d / ::ffff:7f00:1 (URL menormalkan
+    // bentuk desimal/oktal/heksadesimal IPv4, tapi mapped tetap lolos).
+    if (h.includes(":")) {
+        if (h === "::1" || h === "::" || /^fe[89ab]/.test(h) || /^f[cd]/.test(h)) return true;
+        const mapped = /^::ffff:(.+)$/.exec(h);
+        if (mapped) {
+            const tail = mapped[1];
+            if (tail.includes(".")) return isPrivateHost(tail);
+            const parts = tail.split(":");
+            if (parts.length === 2) {
+                const n = (parseInt(parts[0], 16) << 16) + parseInt(parts[1], 16);
+                return isPrivateHost([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join("."));
+            }
+            return true;
+        }
+        return false;
+    }
+    const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+    if (!m) return false;
+    const [a, b] = [parseInt(m[1], 10), parseInt(m[2], 10)];
+    return a === 0 || a === 10 || a === 127 || a >= 224
+        || (a === 100 && b >= 64 && b <= 127)          // CGNAT 100.64/10
+        || (a === 169 && b === 254)                    // link-local/metadata
+        || (a === 172 && b >= 16 && b <= 31)
+        || (a === 192 && (b === 168 || b === 0))       // 192.168/16, 192.0.0/24
+        || (a === 198 && (b === 18 || b === 19));      // benchmarking 198.18/15
+}
+/* Fetch dengan revalidasi redirect (audit 20 Des 2026): fetch bawaan
+   mengikuti redirect tanpa cek, jadi host allowlist yang 302 ke
+   169.254.169.254/localhost = SSRF internal. Tiap hop: protokol
+   http/https + bukan host privat; bila allowHost diberikan, tiap hop
+   juga harus lolos allowHost. Maks 5 redirect. */
+async function fetchChecked(url, opts, allowHost) {
+    let current = String(url);
+    for (let hop = 0; hop <= 5; hop++) {
+        let u;
+        try { u = new URL(current); } catch (e) { throw new Error("bad url"); }
+        if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("bad protocol");
+        if (isPrivateHost(u.hostname)) throw new Error("private host blocked");
+        if (allowHost && !allowHost(u.hostname)) throw new Error("host tidak diizinkan");
+        const r = await fetch(current, { ...opts, redirect: "manual" });
+        if (![301, 302, 303, 307, 308].includes(r.status)) return r;
+        const loc = r.headers.get("location");
+        if (!loc || hop === 5) return r;
+        try { if (r.body) await r.body.cancel(); } catch (e) {}
+        current = new URL(loc, u).toString();
+    }
+    throw new Error("too many redirects");
 }
 function allowDynamicHost(fileUrl) {
     try {
@@ -1583,14 +1662,33 @@ function dynamicHostAllowed(h) {
 
 // Proxy HLS: rewrite playlist agar segmen lewat kita juga
 const rlMap = new Map(); // ip -> {count, reset}
+function clientIp(req) {
+    const sock = String(req.socket.remoteAddress || "").replace(/^::ffff:/, "");
+    const cf = String(req.headers["cf-connecting-ip"] || "").trim();
+    // cf-connecting-ip hanya dipercaya bila request datang lewat tunnel
+    // lokal (socket loopback/privat, header diset Cloudflare) atau env
+    // eksplisit. Di domain Railway langsung header ini bisa dipalsukan
+    // klien untuk memutar bucket rate-limit.
+    if (cf && (process.env.TRUST_CF_CONNECTING_IP === "1" || isPrivateHost(sock) || sock === "::1"))
+        return cf.slice(0, 64);
+    // X-Forwarded-For: entri TERAKHIR ditambah edge (Railway), entri awal
+    // bisa dipalsukan klien.
+    const xff = String(req.headers["x-forwarded-for"] || "").split(",").map((x) => x.trim()).filter(Boolean);
+    if (xff.length) return xff[xff.length - 1].slice(0, 64);
+    return sock.slice(0, 64) || "unknown";
+}
 function rateLimit(req, res, max, windowMs) {
-    const ip = (req.headers["cf-connecting-ip"] || req.socket.remoteAddress || "").split(",")[0].trim();
+    // Bucket terpisah per (max,window): /search 60/mnt tidak ikut
+    // menghitung segmen /hls 900/mnt dari IP yang sama.
+    const ip = max + "/" + windowMs + ":" + clientIp(req);
     const now = Date.now();
     let e = rlMap.get(ip);
     if (!e || now > e.reset) { e = { count: 0, reset: now + windowMs }; rlMap.set(ip, e); }
     e.count++;
-    if (rlMap.size > 5000) rlMap.clear(); // jaga memori
-    if (e.count > max) { res.status(429).end("Terlalu banyak request, tunggu sebentar."); return false; }
+    if (rlMap.size > 5000) { // buang yang kedaluwarsa saja, jangan reset semua
+        for (const [k, v] of rlMap) if (now > v.reset) rlMap.delete(k);
+    }
+    if (e.count > max) { res.set("Retry-After", "60"); res.status(429).end("Terlalu banyak request, tunggu sebentar."); return false; }
     return true;
 }
 
@@ -1654,9 +1752,12 @@ async function segPrefetch(url) {
     const ref = (/(owphbf24|r66nv9ed)\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : "https://playcdn.de/"));
     segInflight.add(url);
     try {
-        const r = await fetch(url, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref } });
+        const r = await fetchChecked(url, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref } });
         if (!r.ok) return;
-        segCacheSet(url, Buffer.from(await r.arrayBuffer()), segContentType(r.headers.get("content-type") || ""));
+        if (parseInt(r.headers.get("content-length"), 10) > 32 * 1024 * 1024) return;
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 32 * 1024 * 1024) return;
+        segCacheSet(url, buf, segContentType(r.headers.get("content-type") || ""));
     } catch (e) { /* prefetch gagal diam-diam; request asli tetap fetch langsung */ }
     finally { segInflight.delete(url); }
 }
@@ -1693,7 +1794,7 @@ async function fetchRangeChunks(url, zr, referer) {
         jobs.push({ a, b });
     }
     const resps = await Promise.all(jobs.map(async ({ a, b }) => {
-        const r = await fetch(url, {
+        const r = await fetchChecked(url, {
             signal: AbortSignal.timeout(60000),
             headers: { "User-Agent": RANGE_UA, "Referer": referer || "https://bezplay.xyz/", "Range": "bytes=" + a + "-" + b },
         });
@@ -1760,7 +1861,7 @@ async function warmPlayCache(fileUrl) {
         if (/\.mp4(\?|$)/i.test(fileUrl || '')) return;
         let h; try { h = new URL(fileUrl).hostname; } catch { return; }
         const ref = (/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : ((/s1q2105\.com$/.test(h) || /streamix\.so$/.test(h)) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : "https://playcdn.de/"));
-        const r = await fetch(fileUrl, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref } });
+        const r = await fetchChecked(fileUrl, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref } });
         if (!r.ok) return;
         const txt = await r.text();
         if (/#EXT-X-STREAM-INF/.test(txt)) {
@@ -1839,7 +1940,7 @@ function rewriteHlsPlaylist(txt, playlistUrl, shortId) {
 async function warmAdultPlaylist(fileUrl, embedUrl) {
     try {
         if (m3u8CacheGet(fileUrl)) return;
-        const r = await fetch(fileUrl, {
+        const r = await fetchChecked(fileUrl, {
             signal: AbortSignal.timeout(30000),
             headers: {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -1866,6 +1967,10 @@ async function warmAdultPlaylist(fileUrl, embedUrl) {
     } catch (e) { /* warm gagal diam-diam; jalur normal tetap jalan */ }
 }
 
+const IMG_HOST_RE = /(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|(^|\.)lk21movie\.mom$|(^|\.)tompkinsworkforceny\.org$|(^|\.)nontonfilm21\.live$|^159\.223\.68\.21$/;
+const HLS_HOST_RE = /(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$|(^|\.)sssrr\.org$/;
+const hlsHostAllowed = (h) => HLS_HOST_RE.test(h) || dynamicHostAllowed(h);
+
 // Proxy poster gambar (fix "No Poster"): browser HP tidak bisa memuat gambar
 // langsung dari lk21asia/layarkaca21 (hotlink/filter ISP), jadi gambar
 // disajikan lewat domain sendiri. Anti-SSRF: hanya host gambar yang dipakai.
@@ -1874,14 +1979,21 @@ app.get("/img", async (req, res) => {
     const u = req.query.u;
     if (!u || !/^https?:\/\//.test(u)) return res.status(400).end("bad url");
     let h; try { h = new URL(u).hostname; } catch { return res.status(400).end("bad url"); }
-    if (!/(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|(^|\.)lk21movie\.mom$|(^|\.)tompkinsworkforceny\.org$|(^|\.)nontonfilm21\.live$|^159\.223\.68\.21$/.test(h)) return res.status(403).end("host tidak diizinkan");
+    if (!IMG_HOST_RE.test(h) || isPrivateHost(h)) return res.status(403).end("host tidak diizinkan");
     try {
-        const r = await fetch(u, { signal: AbortSignal.timeout(20000), headers: { "User-Agent": "Mozilla/5.0", "Referer": new URL(u).origin + "/" } });
+        // Redirect dicek ulang per hop ke allowlist yang sama (anti-SSRF).
+        const r = await fetchChecked(u, { signal: AbortSignal.timeout(20000), headers: { "User-Agent": "Mozilla/5.0", "Referer": new URL(u).origin + "/" } }, (hh) => IMG_HOST_RE.test(hh));
         if (!r.ok) return res.status(502).end("upstream " + r.status);
         const ct = r.headers.get("content-type") || "";
         if (!/^image\//.test(ct)) return res.status(502).end("bukan gambar");
-        const buf = Buffer.from(await r.arrayBuffer());
-        if (buf.length > 5 * 1024 * 1024) return res.status(502).end("gambar terlalu besar");
+        if (parseInt(r.headers.get("content-length"), 10) > 5 * 1024 * 1024) return res.status(502).end("gambar terlalu besar");
+        const chunks = []; let total = 0;
+        for await (const chunk of r.body) {
+            total += chunk.length;
+            if (total > 5 * 1024 * 1024) { try { await r.body.cancel(); } catch (e) {} return res.status(502).end("gambar terlalu besar"); }
+            chunks.push(chunk);
+        }
+        const buf = Buffer.concat(chunks);
         res.set("Content-Type", ct);
         res.set("Cache-Control", "public, max-age=86400");
         return res.send(buf);
@@ -1929,7 +2041,7 @@ app.get("/hls", async (req, res) => {
     let h; try { h = new URL(u).hostname; } catch { return res.status(400).end("bad url"); }
     // CDN rotasi sumber memakai pola <hewan>.<brand>.xyz (duck/bunny/cat/... × qornexia/blaytoro/...)
     // + byse/SprintCDN: edge*.sprintcdn.owphbf24.com (resolver bysesayeveum, HLS 1080p).
-    if (!/(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$|(^|\.)sssrr\.org$/.test(h) && !dynamicHostAllowed(h)) { hlsLog("blocked", u, 403, 0, null); return res.status(403).end("host tidak diizinkan"); }
+    if (isPrivateHost(h) || !hlsHostAllowed(h)) { hlsLog("blocked", u, 403, 0, null); return res.status(403).end("host tidak diizinkan"); }
     // Sohib21 (04 Des 2026): VIDCUY MP4 (r2.cdnvidcuy.xyz) — Referer =
     // halaman embed vidcuy/crotvids dari registry server-side (pola
     // juraganfilm); tanpa entri registry, pakai origin vidcuy (probe:
@@ -2023,7 +2135,7 @@ app.get("/hls", async (req, res) => {
         const hlsUa = /(bezplay|barplay)\.xyz$|^amb[ae]r\./.test(h)
             ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             : "Mozilla/5.0";
-        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": hlsUa, "Referer": ref, ...((isVidcuy || isIcefile || isRangeSeg) && (zrQ || req.headers.range) ? { "Range": zrQ ? "bytes=" + zrQ : req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
+        let r = await fetchChecked(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": hlsUa, "Referer": ref, ...((isVidcuy || isIcefile || isRangeSeg) && (zrQ || req.headers.range) ? { "Range": zrQ ? "bytes=" + zrQ : req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
         // Juraganfilm MP4 dingin (04 Des 2026, terbukti live): icefile
         // membalas 202 {"success":false,"code":202,"retryAfter":3} saat
         // file belum hangat di PoP Cloudflare yang melayani request itu
@@ -2038,7 +2150,7 @@ app.get("/hls", async (req, res) => {
             for (let att = 0; att < 12 && r.status === 202; att++) {
                 try { if (r.body) await r.body.cancel(); } catch (e) { /* abaikan */ }
                 await new Promise((ok) => setTimeout(ok, 500));
-                r = await fetch(u, { signal: AbortSignal.timeout(600000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref, "Connection": "close", ...(req.headers.range ? { "Range": req.headers.range } : {}) } });
+                r = await fetchChecked(u, { signal: AbortSignal.timeout(600000), headers: { "User-Agent": "Mozilla/5.0", "Referer": ref, "Connection": "close", ...(req.headers.range ? { "Range": req.headers.range } : {}) } });
             }
             if (r.status === 202) return res.status(502).end("upstream warming (202)");
         }
@@ -2218,13 +2330,18 @@ app.get("/hls", async (req, res) => {
         hlsLog("seg", u, 200, totalSent, parseInt(r.headers.get("content-length"), 10));
     } catch (err) {
         hlsLog("seg-err", u, 502, 0, null, err);
-        res.status(502).end("proxy error: " + err.message);
+        res.status(502).end("proxy error");
     }
 });
 
 // Front end statis
 
-app.use(express.static(__dirname + "/public"));
+app.use((req, res, next) => {
+    if (/\.(b64|map|env|json|ya?ml|toml|lock)$/i.test(req.path) && !req.path.startsWith("/api"))
+        return res.status(404).json({ status: false, message: "Tidak ditemukan" });
+    next();
+});
+app.use(express.static(__dirname + "/public", { dotfiles: "deny", index: "index.html" }));
 
 // API root
 app.get("/api", (_, res) => {
@@ -2259,6 +2376,7 @@ function streamCacheSend(req, res, out) {
 }
 
 app.get("/movies/:slug/stream", async (req, res) => {
+    if (!freshRateLimit(req, res)) return;
     try {
         if (isAdultSlug(req.params.slug)) {
             const stream = await adultStream(req.params.slug);
@@ -2321,8 +2439,9 @@ app.get("/movies/:slug/stream", async (req, res) => {
                         }});
                     }
                 } catch (_) {}
-                negPut("stream:" + req.params.slug, 404, "Movie not found (vidara: " + (vidaraErr || (stream ? "stream kosong" : "kosong")) + " | gdframe: " + e.message + ")");
-                return res.status(404).json({ status: false, developers: Developers, message: "Movie not found (vidara: " + (vidaraErr || (stream ? "stream kosong" : "kosong") ) + " | gdframe: " + e.message + ")" });
+                console.error("[stream 404]", req.params.slug, vidaraErr || "", e && e.message);
+                negPut("stream:" + req.params.slug, 404, "Movie not found");
+                return res.status(404).json({ status: false, developers: Developers, message: "Movie not found" });
             }
         }
         // Byse: kalau ada embed bysesayeveum di daftar stream (layarkaca21.city),
@@ -2342,7 +2461,7 @@ app.get("/movies/:slug/stream", async (req, res) => {
         } catch (e) { /* byse gagal — biarkan daftar stream apa adanya */ }
         return streamCacheSend(req, res, { status: true, developers: Developers, result: stream });
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2364,10 +2483,12 @@ async function dropAdult(items) {
 }
 
 app.get("/search", async (req, res) => {
+    if (!rateLimit(req, res, 60, 60000)) return;
     try {
-        const query = req.query.s;
-        const page = parseInt(req.query.page) || 1;
-        if (!query) return res.status(400).json({ status: false, developers: Developers, message: "Missing search query (?s=)" });
+        const query = typeof req.query.s === "string" ? req.query.s.trim() : "";
+        const page = validPage(req, res);
+        if (page === null) return;
+        if (!query || query.length > 100) return res.status(400).json({ status: false, developers: Developers, message: "Missing search query (?s=)" });
         // Cache pencarian 5 mnt (03 Des: tiap cari scrape ulang 6-7 dtk,
         // call ke-2 pun tetap lambat karena tidak ada cache sama sekali).
         // Katalog berubah pelan (rilis baru harian) - TTL 5 mnt aman.
@@ -2381,7 +2502,7 @@ app.get("/search", async (req, res) => {
         __cacheSet(sck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2411,7 +2532,8 @@ function __cacheSet(key, val) {
 
 app.get("/movies/latest", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "latest:" + page;
         const hit = __cacheGet(ck, 1200000);
         if (hit) return res.json(hit);
@@ -2421,7 +2543,7 @@ app.get("/movies/latest", async (req, res) => {
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2435,7 +2557,7 @@ app.get("/movies/genres", async (_, res) => {
         __cacheSet("genres", out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2448,7 +2570,7 @@ app.get("/movies/years", async (_, res) => {
         __cacheSet("years", out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2461,7 +2583,7 @@ app.get("/movies/countries", async (_, res) => {
         __cacheSet("countries", out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2469,7 +2591,8 @@ app.get("/movies/countries", async (_, res) => {
    UI hanya menautkan ini dari halaman Genre -> Dewasa 18+. */
 app.get("/movies/adult/:category", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "movies-adult:" + req.params.category + ":" + page;
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
@@ -2489,13 +2612,14 @@ app.get("/movies/adult/:category", async (req, res) => {
             })();
         }
     } catch (err) {
-        res.status(err.status || 500).json({ status: false, developers: Developers, message: err.message });
+        res.status(err.status || 500).json({ status: false, developers: Developers, message: err.status === 404 ? "Kategori tidak dikenal" : "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
 app.get("/movies/genre/:genre", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "movies-genre:" + req.params.genre + ":" + page;
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
@@ -2504,27 +2628,29 @@ app.get("/movies/genre/:genre", async (req, res) => {
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
 app.get("/movies/year/:year", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const { total_pages, movies } = await getMovieByYears(req.params.year, page);
         res.json({ status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) });
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
 app.get("/movies/country/:country", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const { total_pages, movies } = await getMovieByCountry(req.params.country, page);
         res.json({ status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) });
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2533,7 +2659,8 @@ app.get("/movies/country/:country", async (req, res) => {
    Detail episode memakai rantai videonode/playcdn existing. */
 app.get("/series/maraton-drakor", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "nd-maraton:" + page;
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
@@ -2542,13 +2669,14 @@ app.get("/series/maraton-drakor", async (req, res) => {
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
 // Detail sumber baru: slug tv13 302-redirect ke nontondrama, jadi detail
 // langsung diambil di tv1.nontondrama.vip (getNontondramaDetail).
 app.get("/series/nontondrama/:slug/", async (req, res) => {
+    if (!freshRateLimit(req, res)) return;
     try {
         const slug = req.params.slug;
         if (!global.__zonaNdCache) global.__zonaNdCache = new Map();
@@ -2560,7 +2688,7 @@ app.get("/series/nontondrama/:slug/", async (req, res) => {
         global.__zonaNdCache.set(slug, { ts: Date.now(), data: detail });
         res.json({ status: true, developers: Developers, result: detail });
     } catch (err) {
-        res.status(404).json({ status: false, developers: Developers, message: err.message });
+        res.status(404).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2580,7 +2708,7 @@ app.get("/series/nontondrama/:slug/stream", async (req, res) => {
             source: "nontondrama"
         }});
     } catch (err) {
-        res.status(404).json({ status: false, developers: Developers, message: err.message });
+        res.status(404).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2594,13 +2722,14 @@ app.get("/series/genres", async (_, res) => {
         __cacheSet("series-genres", out);
         return res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
 app.get("/series/genre/:genre", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "series-genre:" + req.params.genre + ":" + page;
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
@@ -2609,7 +2738,7 @@ app.get("/series/genre/:genre", async (req, res) => {
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2622,13 +2751,14 @@ app.get("/series/countries", async (_, res) => {
         __cacheSet("series-countries", out);
         return res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
 app.get("/series/country/:country", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "series-country:" + req.params.country + ":" + page;
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
@@ -2637,7 +2767,7 @@ app.get("/series/country/:country", async (req, res) => {
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2650,13 +2780,14 @@ app.get("/series/years", async (_, res) => {
         __cacheSet("series-years", out);
         return res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
 app.get("/series/year/:year", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "series-year:" + req.params.year + ":" + page;
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
@@ -2665,13 +2796,14 @@ app.get("/series/year/:year", async (req, res) => {
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
 app.get("/series/latest", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "series-latest:" + page;
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
@@ -2680,7 +2812,7 @@ app.get("/series/latest", async (req, res) => {
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2691,7 +2823,8 @@ app.get("/series/latest", async (req, res) => {
 // (sumber /tv/) supaya section SERI UNGGULAN & SERI UPDATE terisi.
 app.get("/series/featured", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "series-featured:" + page;
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
@@ -2700,13 +2833,14 @@ app.get("/series/featured", async (req, res) => {
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
 app.get("/series/updated", async (req, res) => {
     try {
-        const page = parseInt(req.query.page) || 1;
+        const page = validPage(req, res);
+        if (page === null) return;
         const ck = "series-updated:" + page;
         const hit = __cacheGet(ck, 1800000);
         if (hit) return res.json(hit);
@@ -2715,7 +2849,7 @@ app.get("/series/updated", async (req, res) => {
         __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2796,7 +2930,7 @@ app.get("/series/:slug/stream", async (req, res) => {
             play_pattern: "/series/<slug-episode>/stream  →  result.hls"
         }});
     } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
@@ -2821,6 +2955,7 @@ function negGet(key, fresh) {
 }
 
 app.get("/series/:slug/", async (req, res) => {
+    if (!freshRateLimit(req, res)) return;
     try {
         /* Cache TTL 30 menit per slug — jangan fetch ulang ke sumber
            setiap kali judul yang sama dibuka (jangan agresif ke sumber).
@@ -2881,10 +3016,20 @@ app.get("/series/:slug/", async (req, res) => {
         global.__zonaSeriesCache.set(req.params.slug, { ts: Date.now(), data: detail });
         res.json({ status: true, developers: Developers, result: detail });
     } catch (err) {
-        negPut(req.params.slug, 500, err.message);
-        res.status(500).json({ status: false, developers: Developers, message: err.message });
+        negPut(req.params.slug, 500, "Terjadi kesalahan di server, coba lagi nanti");
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
 });
 
+// 404 + error handler generik: jangan bocorkan stack/path internal
+// (default Express menampilkan stack bila NODE_ENV bukan production).
+app.use((req, res) => res.status(404).json({ status: false, message: "Tidak ditemukan" }));
+app.use((err, req, res, next) => {
+    console.error("[error]", req.method, req.path, err && err.message);
+    if (res.headersSent) return next(err);
+    res.status(err.status || 500).json({ status: false, message: "Terjadi kesalahan di server, coba lagi nanti" });
+});
+
 // Start server
+app._test = { isPrivateHost, fetchChecked, clientIp };
 module.exports = app;

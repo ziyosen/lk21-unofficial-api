@@ -2,3 +2,8 @@
 .env
 proxies.txt
 .vercel
+.byse-tokens.json
+.env.*
+!.env.example
+public/*.b64
+*.map
