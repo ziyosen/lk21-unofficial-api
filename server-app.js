@@ -1913,6 +1913,7 @@ function hlsLog(kind, url, status, bytes, expected, err) {
 app.get("/hls", async (req, res) => {
     if (!rateLimit(req, res, 900, 60000)) return;
     let u = req.query.u;
+    let zrQ = zrQ || null;
     if (!u && req.query.s) {
         const sm = /^([a-f0-9]{12})\.(\d+)$/.exec(String(req.query.s));
         const reg = sm && segRegistry.get(sm[1]);
@@ -1920,7 +1921,7 @@ app.get("/hls", async (req, res) => {
         if (!reg || !reg.segList[idx]) return res.status(404).end("segmen kedaluwarsa, muat ulang player");
         reg.ts = Date.now();
         u = reg.segList[idx];
-        if (reg.ranges && reg.ranges[idx]) req.query.zr = reg.ranges[idx];
+        if (reg.ranges && reg.ranges[idx]) zrQ = reg.ranges[idx];
         if (reg.referer) registerSohibReferer(u, reg.referer);
     }
     if (!u || !/^https?:\/\//.test(u)) return res.status(400).end("bad url");
@@ -1961,15 +1962,15 @@ app.get("/hls", async (req, res) => {
     }
     // Segmen byte-range dari cache prefetch: sajikan sebelum fetch upstream
     // (fetch dulu = seg0 tetap membayar upstream lambat walau sudah di memori).
-    if (req.query.zr && /^(\d+)-(\d+)$/.test(req.query.zr)) {
-        const cachedRange = segCacheGet(u + "|" + req.query.zr);
+    if (zrQ && /^(\d+)-(\d+)$/.test(zrQ)) {
+        const cachedRange = segCacheGet(u + "|" + zrQ);
         if (cachedRange) {
             const ent0 = segIndex.get(u);
             if (ent0 && ent0.ranges) segWarmRanges(ent0.list, ent0.ranges, ent0.referer || ref, ent0.idx + 1, 4);
             hlsLog("seg-range-cache", u, 206, cachedRange.buf.length, null);
             res.status(206);
             res.set("Content-Type", "video/mp2t");
-            res.set("Content-Range", "bytes " + req.query.zr + "/" + (cachedRange.total || "*"));
+            res.set("Content-Range", "bytes " + zrQ + "/" + (cachedRange.total || "*"));
             res.set("Content-Length", String(cachedRange.buf.length));
             res.set("Accept-Ranges", "bytes");
             res.set("Cache-Control", "public, max-age=86400");
@@ -1983,14 +1984,14 @@ app.get("/hls", async (req, res) => {
     // berurutan (chunk pertama ~250KB tiba jauh lebih cepat daripada
     // segmen utuh satu koneksi). Gagal sebelum byte pertama -> fallback
     // jalur fetch tunggal di bawah.
-    if (req.query.zr && /^(\d+)-(\d+)$/.test(req.query.zr)) {
+    if (zrQ && /^(\d+)-(\d+)$/.test(zrQ)) {
         try {
-            const got = await fetchRangeChunks(u, req.query.zr, ref);
+            const got = await fetchRangeChunks(u, zrQ, ref);
             if (got) {
-                const zm = /^(\d+)-(\d+)$/.exec(req.query.zr);
+                const zm = /^(\d+)-(\d+)$/.exec(zrQ);
                 res.status(206);
                 res.set("Content-Type", "video/mp2t");
-                res.set("Content-Range", "bytes " + req.query.zr + "/" + (got.total || "*"));
+                res.set("Content-Range", "bytes " + zrQ + "/" + (got.total || "*"));
                 res.set("Content-Length", String(parseInt(zm[2], 10) - parseInt(zm[1], 10) + 1));
                 res.set("Accept-Ranges", "bytes");
                 res.set("Cache-Control", "public, max-age=86400");
@@ -2002,7 +2003,7 @@ app.get("/hls", async (req, res) => {
                     if (!res.write(buf)) await new Promise(ok => res.once("drain", ok));
                 }
                 res.end();
-                segCacheSet(u + "|" + req.query.zr, Buffer.concat(bufs), "video/mp2t", got.total);
+                segCacheSet(u + "|" + zrQ, Buffer.concat(bufs), "video/mp2t", got.total);
                 hlsLog("seg-range-chunked", u, 206, bufs.reduce((a, b) => a + b.length, 0), null);
                 return;
             }
@@ -2022,7 +2023,7 @@ app.get("/hls", async (req, res) => {
         const hlsUa = /(bezplay|barplay)\.xyz$|^amb[ae]r\./.test(h)
             ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             : "Mozilla/5.0";
-        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": hlsUa, "Referer": ref, ...((isVidcuy || isIcefile || isRangeSeg) && (req.query.zr || req.headers.range) ? { "Range": req.query.zr ? "bytes=" + req.query.zr : req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
+        let r = await fetch(u, { signal: AbortSignal.timeout((isVidcuy || isIcefile) ? 600000 : 30000), headers: { "User-Agent": hlsUa, "Referer": ref, ...((isVidcuy || isIcefile || isRangeSeg) && (zrQ || req.headers.range) ? { "Range": zrQ ? "bytes=" + zrQ : req.headers.range } : {}), ...(isIcefile ? { "Connection": "close" } : {}) } });
         // Juraganfilm MP4 dingin (04 Des 2026, terbukti live): icefile
         // membalas 202 {"success":false,"code":202,"retryAfter":3} saat
         // file belum hangat di PoP Cloudflare yang melayani request itu
@@ -2110,7 +2111,7 @@ app.get("/hls", async (req, res) => {
         // sebelumnya diminta), sajikan dari memori — tanpa fetch ke CDN.
         const cached = req.headers.range ? null : segCacheGet(u);
         const ent = segIndex.get(u);
-        if (ent && !req.query.zr) segWarmAhead(ent.list, ent.idx, 10);
+        if (ent && !zrQ) segWarmAhead(ent.list, ent.idx, 10);
         if (cached) {
             hlsLog("seg-cache", u, 200, cached.buf.length, null);
             res.set("Content-Type", cached.ct);
@@ -2122,7 +2123,7 @@ app.get("/hls", async (req, res) => {
         // Kalau segmen sedang di-prefetch (mis. warm saat /play), tunggu
         // hasilnya daripada fetch ganda berebut bandwidth ke CDN lambat.
         // Prefetch gagal -> segInflight hilang -> lanjut fetch langsung.
-        if (!req.headers.range && !req.query.zr && segInflight.has(u)) {
+        if (!req.headers.range && !zrQ && segInflight.has(u)) {
             const t0 = Date.now();
             let waited = null;
             while (Date.now() - t0 < 30000) {
@@ -2153,14 +2154,14 @@ app.get("/hls", async (req, res) => {
         // video/mp2t bila tipenya bukan media, biar player HP ketat tetap terima
         const isMedia = /^(video|audio)\//.test(ctUp) || ctUp.includes("octet-stream");
         const fallbackCt = /\.mp4(\?|$)/i.test(u) ? "video/mp4" : "video/mp2t";
-        res.set("Content-Type", req.query.zr ? "video/mp2t" : (isMedia ? ctUp : fallbackCt));
+        res.set("Content-Type", zrQ ? "video/mp2t" : (isMedia ? ctUp : fallbackCt));
         res.set("Cache-Control", "public, max-age=86400");
         const reader = r.body.getReader();
         req.on("close", () => reader.cancel().catch(()=>{}));
         // Juicycodes byte-range: upstream kadang membalas 206 file penuh
         // walau Range diminta potongan kecil; hls.js lalu abort. Potong
         // sendiri di proxy supaya respons persis Range yang diminta.
-        const rangeM = isRangeSeg && ((req.query.zr && /^(\d+)-(\d+)$/.exec(req.query.zr)) || (req.headers.range && /^bytes=(\d+)-(\d+)$/.exec(req.headers.range)));
+        const rangeM = isRangeSeg && ((zrQ && /^(\d+)-(\d+)$/.exec(zrQ)) || (req.headers.range && /^bytes=(\d+)-(\d+)$/.exec(req.headers.range)));
         if (rangeM) {
             const start = parseInt(rangeM[1], 10), end = parseInt(rangeM[2], 10);
             const total = parseInt((r.headers.get("content-range") || "").split("/")[1], 10) || parseInt(r.headers.get("content-length"), 10);
