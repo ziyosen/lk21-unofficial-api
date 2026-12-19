@@ -1786,10 +1786,26 @@ async function warmPlayCache(fileUrl) {
 }
 
 
+/* Registry URL segmen pendek (20 Des 2026): playlist byte-range Dewasa
+   berisi 365 URL token ~600 char = 252KB, transfer+parse-nya sendiri
+   1,2-2,5 dtk. Segmen diganti /hls?s=<id>.<idx>, URL asli + range +
+   referer disimpan server-side (TTL 3 jam untuk sesi putar/seek). */
+const segRegistry = new Map(); // id -> { segList, ranges, referer, ts }
+function registerSegPlaylist(playlistUrl, segList, ranges, referer) {
+    const id = require("crypto").createHash("sha1").update(playlistUrl).digest("hex").slice(0, 12);
+    if (segRegistry.size >= 300) {
+        const now = Date.now();
+        for (const [k, v] of segRegistry) { if (now - v.ts > 3 * 3600 * 1000) segRegistry.delete(k); }
+        if (segRegistry.size >= 300) segRegistry.delete(segRegistry.keys().next().value);
+    }
+    segRegistry.set(id, { segList, ranges, referer, ts: Date.now() });
+    return id;
+}
+
 /* Rewrite playlist HLS untuk player: segmen direct dibiarkan absolut,
    sisanya lewat /hls?u=, range byte-range ditanam sebagai &zr=.
    Mengembalikan teks + daftar segmen + ranges sejajar (untuk prefetch). */
-function rewriteHlsPlaylist(txt, playlistUrl) {
+function rewriteHlsPlaylist(txt, playlistUrl, shortId) {
     const base = new URL(playlistUrl);
     const segList = [];
     const ranges = [];
@@ -1802,9 +1818,11 @@ function rewriteHlsPlaylist(txt, playlistUrl) {
             return line.replace(/URI="([^"]+)"/g, (_, x) => { const abs = new URL(x, base).toString(); return isDirectSegUrl(abs) ? 'URI="' + abs + '"' : 'URI="/hls?u=' + encodeURIComponent(abs) + '"'; });
         }
         const abs = new URL(t, base).toString();
+        const segIdx = segList.length;
         segList.push(abs);
         ranges.push(pendingRange ? pendingRange.off + "-" + (pendingRange.off + pendingRange.len - 1) : null);
         if (isDirectSegUrl(abs)) { pendingRange = null; return abs; }
+        if (shortId && pendingRange) { pendingRange = null; return "/hls?s=" + shortId + "." + segIdx; }
         const zr = pendingRange ? "&zr=" + pendingRange.off + "-" + (pendingRange.off + pendingRange.len - 1) : "";
         pendingRange = null;
         return "/hls?u=" + encodeURIComponent(abs) + zr;
@@ -1834,7 +1852,11 @@ async function warmAdultPlaylist(fileUrl, embedUrl) {
         for (const m of raw.matchAll(/https?:\/\/[^"'\s<>]+/g)) {
             try { allowDynamicHost(m[0]); } catch (e) {}
         }
-        const { txt, segList, ranges } = rewriteHlsPlaylist(raw, fileUrl);
+        const first = rewriteHlsPlaylist(raw, fileUrl);
+        const shortId = first.ranges.some(Boolean)
+            ? registerSegPlaylist(fileUrl, first.segList, first.ranges, embedUrl) : null;
+        const { txt, segList, ranges } = shortId
+            ? rewriteHlsPlaylist(raw, fileUrl, shortId) : first;
         for (let i = 0; i < segList.length; i++) {
             segIndex.set(segList[i], { list: segList, idx: i, ranges, referer: embedUrl });
             if (embedUrl) registerSohibReferer(segList[i], embedUrl);
@@ -1890,7 +1912,17 @@ function hlsLog(kind, url, status, bytes, expected, err) {
 
 app.get("/hls", async (req, res) => {
     if (!rateLimit(req, res, 900, 60000)) return;
-    const u = req.query.u;
+    let u = req.query.u;
+    if (!u && req.query.s) {
+        const sm = /^([a-f0-9]{12})\.(\d+)$/.exec(String(req.query.s));
+        const reg = sm && segRegistry.get(sm[1]);
+        const idx = sm ? parseInt(sm[2], 10) : -1;
+        if (!reg || !reg.segList[idx]) return res.status(404).end("segmen kedaluwarsa, muat ulang player");
+        reg.ts = Date.now();
+        u = reg.segList[idx];
+        if (reg.ranges && reg.ranges[idx]) req.query.zr = reg.ranges[idx];
+        if (reg.referer) registerSohibReferer(u, reg.referer);
+    }
     if (!u || !/^https?:\/\//.test(u)) return res.status(400).end("bad url");
     // Anti-SSRF: hanya izinkan host video yang dipakai player (review sonnet-4.5)
     let h; try { h = new URL(u).hostname; } catch { return res.status(400).end("bad url"); }
@@ -2049,7 +2081,11 @@ app.get("/hls", async (req, res) => {
             // ambil langsung ke upstream (CORS *, tanpa cek Referer);
             // yang lain tetap lewat /hls?u= (tokenized / belum teruji).
             const directSegs = segList.length > 0 && segList.every(isDirectSegUrl);
-            const rw = rewriteHlsPlaylist(txt, u);
+            let rw = rewriteHlsPlaylist(txt, u);
+            if (rw.ranges.some(Boolean)) {
+                const shortId = registerSegPlaylist(u, rw.segList, rw.ranges, ref);
+                rw = rewriteHlsPlaylist(txt, u, shortId);
+            }
             txt = rw.txt;
             const ranges = rw.ranges;
             const hasRanges = ranges.some(Boolean);
@@ -2440,6 +2476,17 @@ app.get("/movies/adult/:category", async (req, res) => {
         const out = { status: true, developers: Developers, current_page: page, total_pages, results: movies };
         __cacheSet(ck, out);
         res.json(out);
+        /* Warm 4 judul teratas halaman 1 di background (berurutan): resolve
+           + playlist + seg0 siap sebelum kartu diklik. Cache resolve 120
+           dtk, jadi hanya membantu klik dalam jendela itu. */
+        if (page === 1) {
+            (async () => {
+                for (const m of movies.slice(0, 4)) {
+                    try { await adultPlayCached(m.slug, false); } catch (e) {}
+                    await new Promise(r => setTimeout(r, 500));
+                }
+            })();
+        }
     } catch (err) {
         res.status(err.status || 500).json({ status: false, developers: Developers, message: err.message });
     }
