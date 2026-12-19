@@ -688,7 +688,9 @@ window.addEventListener('scroll',()=>{
 },{passive:true});
 
 /* ================= INIT ================= */
-document.getElementById('navlinks').innerHTML=NAV.map(n=>`<span data-n="${n.id}" onclick="go('${n.id}')">${n.label}</span>`).join('');
+document.getElementById('navlinks').innerHTML=NAV.map(n=>`<span data-n="${n.id}" onclick="go('${n.id}')">${n.label}</span>`).join('')
+  +'<a class="navanime" href="https://animeku.xinquins.de5.net/" aria-label="Anime — buka Animeku">'
+  +'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm3 2v2h2V5H7zm8 0v2h2V5h-2zM7 19v2h2v-2H7zm8 0v2h2v-2h-2zM10 9.5v5l4.5-2.5L10 9.5z"/></svg>Anime</a>';
 go('home');
 /* Hash routing: link #slug (dari Share) langsung membuka detail judul itu. */
 function openFromHash(){
