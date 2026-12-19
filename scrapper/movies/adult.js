@@ -21,6 +21,13 @@ const ADULT_CATEGORIES = {
     "semi-philippines": { path: "film-semi-philippines", label: "Semi Philippines", country: "Philippines" },
 };
 const ADULT_PREFIX = "adult--";
+/* Audit kemurnian negara 20 Des 2026 (semua halaman 3 kategori + tag WP
+   3 mirror): satu-satunya judul nyampur = "gayuma" (film Philippines
+   2015) yang di mirror tompkinsworkforceny ter-tag Semi Korea, di
+   nontonfilm21 ter-tag Semi Philippines. Kunci ke Philippines saja,
+   jangan sampai muncul di Korea. Tambah entri di sini bila audit
+   berikutnya menemukan judul nyampur lain. */
+const ADULT_COUNTRY_OVERRIDE = { "gayuma": "semi-philippines" };
 
 function isAdultSlug(slug) {
     return String(slug || "").startsWith(ADULT_PREFIX);
@@ -57,6 +64,8 @@ async function getAdultByCategory(category, page = 1) {
         if ((s.value.total_pages || 0) > total_pages) total_pages = s.value.total_pages;
         for (const m of (s.value.movies || [])) {
             if (!m.slug || m.slug === "N/A") continue;
+            const onlyCat = ADULT_COUNTRY_OVERRIDE[m.slug];
+            if (onlyCat && onlyCat !== String(category).toLowerCase()) continue;
             if (bySlug.has(m.slug)) {
                 const old = bySlug.get(m.slug);
                 if ((!old.images || old.images === "N/A") && m.images && m.images !== "N/A") old.images = m.images;
@@ -109,16 +118,30 @@ async function getAdultSourceSlugs() {
     return _adultSlugCache.promise;
 }
 
-/* Detail halaman film semi dari mirror pertama yang menjawab. */
+/* Detail halaman film semi dari mirror pertama yang menjawab.
+   Hasil parse (termasuk URL embed, yang stabil) di-cache 30 mnt +
+   singleflight: /stream saat detail dibuka dan /play saat Putar
+   diklik tidak scrape halaman yang sama dua kali. Token HLS tetap
+   di-resolve fresh dari embed di adultPlay. */
+const _adultDetailCache = new Map(); // rawSlug -> { at, promise }
+const ADULT_DETAIL_TTL_MS = 30 * 60 * 1000;
 async function fetchAdultDetail(rawSlug) {
-    let lastErr = null;
-    for (const base of ADULT_BASES) {
-        try {
-            const resp = await ambil(base + rawSlug + "/");
-            return { base, data: resp.data };
-        } catch (e) { lastErr = e; }
-    }
-    throw lastErr || new Error("Detail film dewasa tidak ditemukan");
+    const hit = _adultDetailCache.get(rawSlug);
+    if (hit && Date.now() - hit.at < ADULT_DETAIL_TTL_MS) return hit.promise;
+    const promise = (async () => {
+        let lastErr = null;
+        for (const base of ADULT_BASES) {
+            try {
+                const resp = await ambil(base + rawSlug + "/");
+                return { base, data: resp.data, parsed: parseAdultDetail(resp.data, rawSlug) };
+            } catch (e) { lastErr = e; }
+        }
+        _adultDetailCache.delete(rawSlug);
+        throw lastErr || new Error("Detail film dewasa tidak ditemukan");
+    })();
+    if (_adultDetailCache.size >= 500) _adultDetailCache.delete(_adultDetailCache.keys().next().value);
+    _adultDetailCache.set(rawSlug, { at: Date.now(), promise });
+    return promise;
 }
 
 function parseAdultDetail(html, rawSlug) {
@@ -139,8 +162,7 @@ function parseAdultDetail(html, rawSlug) {
 
 async function adultStream(slug) {
     const raw = rawAdultSlug(slug);
-    const { data } = await fetchAdultDetail(raw);
-    const d = parseAdultDetail(data, raw);
+    const { parsed: d } = await fetchAdultDetail(raw);
     return {
         slug,
         title: d.title,
@@ -177,8 +199,7 @@ function decodeJuicycodes(payload) {
 
 async function adultPlay(slug) {
     const raw = rawAdultSlug(slug);
-    const { base, data } = await fetchAdultDetail(raw);
-    const d = parseAdultDetail(data, raw);
+    const { base, parsed: d } = await fetchAdultDetail(raw);
     if (!d.embed) return null;
     /* Token HLS juicycodes terikat cara embed diminta: fetch polos dengan
        Referer halaman detail (pola browser) menghasilkan token yang

@@ -475,8 +475,9 @@ async function openDetail(slug, listTitleEnc){
    pertama diklik. Fire-and-forget, sekali per slug per sesi, timeout 10 dtk. */
 const __warmed=new Set();
 function warmPlay(slug){
-  if(!slug||slug.startsWith('adult--')||__warmed.has(slug))return; __warmed.add(slug);
-  try{ const c=new AbortController(); setTimeout(()=>{try{c.abort()}catch(e){}},10000);
+  if(!slug||__warmed.has(slug))return; __warmed.add(slug);
+  if(slug.startsWith('adult--')) loadHls().catch(()=>{}); // player siap sebelum klik Putar
+  try{ const c=new AbortController(); setTimeout(()=>{try{c.abort()}catch(e){}},30000);
     fetch(API+'/movies/'+encodeURIComponent(slug)+'/play',{signal:c.signal}).catch(()=>{});
   }catch(e){}
 }
@@ -514,12 +515,12 @@ async function playMovie(slug, isRetry){
   if(st) st.textContent='Menyiapkan sumber video...';
   box.scrollIntoView({behavior:'smooth',block:'center'});
   try{
-    const j=await jget(`/movies/${slug}/play`);
+    const j=await jget(`/movies/${slug}/play${isRetry&&slug.startsWith('adult--')?'?fresh=1':''}`);
     st.textContent='▶ '+(j.title||'');
     if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}
     const srcDirect=j.direct||null, srcProxy=j.hls&&j.hls.startsWith('/')?API+j.hls:j.hls;
     window.__playingSlug=slug;
-    const HLS_CFG=slug.startsWith('adult--')?{}:{maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000,startFragPrefetch:true,levelLoadingMaxRetry:4,levelLoadingTimeOut:20000,maxBufferHole:0.5};
+    const HLS_CFG=slug.startsWith('adult--')?{progressive:true,maxBufferLength:30,maxMaxBufferLength:60,maxBufferSize:60*1024*1024,startFragPrefetch:true,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:20000,fragLoadingTimeOut:60000,maxBufferHole:0.5}:{maxBufferLength:60,maxMaxBufferLength:120,maxBufferSize:120*1024*1024,manifestLoadingMaxRetry:3,fragLoadingMaxRetry:6,manifestLoadingTimeOut:30000,manifestLoadingMaxRetryTimeout:15000,fragLoadingTimeOut:45000,fragLoadingMaxRetryTimeout:30000,startFragPrefetch:true,levelLoadingMaxRetry:4,levelLoadingTimeOut:20000,maxBufferHole:0.5};
     const startSrc=(u)=>{
       if(/\.mp4(\?|$)/i.test(u)){v.src=u;v.play().catch(()=>{});return}
       /* Chrome/Android canPlayType HLS bisa "maybe" tapi native-nya abort

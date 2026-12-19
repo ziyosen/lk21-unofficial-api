@@ -1374,15 +1374,33 @@ function playLog(event, slug, extra) {
     (event === "shed" || event === "resolve_fail" || event === "resolve_timeout") ? console.warn(line) : console.log(line);
 }
 
+/* Cache resolve Dewasa 18+ 120 dtk + singleflight (20 Des 2026): token
+   HLS juicycodes memang pendek, tapi cukup untuk jendela detail dibuka
+   (UI warmPlay prefetch) -> klik Putar. Tanpa ini tiap klik membayar
+   resolve 2-3 dtk + playlist 2-6 dtk + seg0 dingin. ?fresh=1 memaksa
+   resolve baru (dipakai retry player bila token kedaluwarsa). */
+const adultPlayCache = new Map(); // slug -> { at, promise }
+const ADULT_PLAY_TTL_MS = 120 * 1000;
+function adultPlayCached(slug, fresh) {
+    const hit = adultPlayCache.get(slug);
+    if (!fresh && hit && Date.now() - hit.at < ADULT_PLAY_TTL_MS) return hit.promise;
+    const promise = adultPlay(slug).then((p) => {
+        if (!p) { adultPlayCache.delete(slug); return null; }
+        registerSohibReferer(p.file, p.embed);
+        warmAdultPlaylist(p.file, p.embed); // fire-and-forget
+        return p;
+    }, (e) => { adultPlayCache.delete(slug); throw e; });
+    if (adultPlayCache.size >= 200) adultPlayCache.delete(adultPlayCache.keys().next().value);
+    adultPlayCache.set(slug, { at: Date.now(), promise });
+    return promise;
+}
+
 app.get("/movies/:slug/play", async (req, res) => {
     const slug = req.params.slug;
-    // Dewasa 18+: resolve fresh tiap klik (token HLS juicycodes pendek),
-    // tidak masuk play-cache umum.
     if (isAdultSlug(slug)) {
         try {
-            const p = await adultPlay(slug);
+            const p = await adultPlayCached(slug, !!req.query.fresh);
             if (!p) return res.status(404).json({ status: false, message: "Player tidak ditemukan" });
-            registerSohibReferer(p.file, p.embed);
             return res.json({ status: true, title: p.title, poster: p.poster, hls: hlsUrl(p.file), direct: null, kind: "hls", provider: "adult", adult: true });
         } catch (e) {
             return res.status(502).json({ status: false, message: "Sumber dewasa gagal: " + e.message });
@@ -1601,9 +1619,9 @@ function m3u8CacheGet(url) {
     if (Date.now() - e.ts > M3U8_CACHE_TTL_MS) { m3u8Cache.delete(url); return null; }
     return e;
 }
-function m3u8CacheSet(url, txt, segList, directSegs) {
+function m3u8CacheSet(url, txt, segList, directSegs, ranges) {
     if (m3u8Cache.size >= M3U8_CACHE_MAX) { const k = m3u8Cache.keys().next().value; m3u8Cache.delete(k); }
-    m3u8Cache.set(url, { txt: txt, segList: segList, directSegs: !!directSegs, ts: Date.now() });
+    m3u8Cache.set(url, { txt: txt, segList: segList, directSegs: !!directSegs, ranges: ranges || null, ts: Date.now() });
 }
 function segCachePrune() {
     while ((segCache.size > SEG_CACHE_MAX_ENTRIES || segCacheBytes > SEG_CACHE_MAX_BYTES) && segCache.size) {
@@ -1612,10 +1630,10 @@ function segCachePrune() {
         segCache.delete(k);
     }
 }
-function segCacheSet(url, buf, ct) {
+function segCacheSet(url, buf, ct, total) {
     const old = segCache.get(url);
     if (old) segCacheBytes -= old.buf.length;
-    segCache.set(url, { buf, ct, ts: Date.now() });
+    segCache.set(url, { buf, ct, total: total || null, ts: Date.now() });
     segCacheBytes += buf.length;
     segCachePrune();
 }
@@ -1646,6 +1664,51 @@ function segWarmAhead(list, idx, n) {
     for (let i = 1; i <= n; i++) {
         const u = list[idx + i];
         if (u) segPrefetch(u); // fire-and-forget
+    }
+}
+
+/* Prefetch segmen byte-range Dewasa 18+ (20 Des 2026): segmen juicycodes
+   adalah potongan Range dari satu file besar, throughput upstream per
+   koneksi lambat (~90KB/s terukur, seg0 1,5MB = 17 dtk) sehingga klik
+   Putar lama sekali keputar. Prefetch HARUS memakai Range persis +
+   Referer embed + UA Chrome penuh (tanpa itu upstream 401 / file penuh).
+   Hasil disimpan per url|zr; /hls menyajikan dari cache sebelum fetch. */
+async function segPrefetchRange(url, zr, referer) {
+    const key = url + "|" + zr;
+    if (segCacheGet(key) || segInflight.has(key)) return;
+    segInflight.add(key);
+    try {
+        const r = await fetch(url, {
+            signal: AbortSignal.timeout(60000),
+            headers: {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Referer": referer || "https://bezplay.xyz/",
+                "Range": "bytes=" + zr,
+            },
+        });
+        if (!r.ok) return;
+        const m = /^(\d+)-(\d+)$/.exec(zr);
+        const want = m ? parseInt(m[2], 10) - parseInt(m[1], 10) + 1 : 0;
+        const cr = r.headers.get("content-range") || "";
+        const total = parseInt(cr.split("/")[1], 10) || null;
+        let buf = Buffer.from(await r.arrayBuffer());
+        if (want && buf.length > want) {
+            /* Upstream mengabaikan Range (file penuh): potong persis,
+               tapi hanya bila respons mulai dari byte 0. */
+            if (!cr.startsWith("bytes 0-") && r.status !== 200) return;
+            const start = parseInt(m[1], 10);
+            if (start > 0 && r.status === 206) return;
+            buf = buf.subarray(start, start + want);
+        }
+        if (want && buf.length !== want) return;
+        segCacheSet(key, buf, "video/mp2t", total);
+    } catch (e) { /* prefetch gagal diam-diam; request asli fetch langsung */ }
+    finally { segInflight.delete(key); }
+}
+function segWarmRanges(segList, ranges, referer, fromIdx, n) {
+    if (!segList || !ranges) return;
+    for (let i = fromIdx; i < Math.min(segList.length, fromIdx + n); i++) {
+        if (segList[i] && ranges[i]) segPrefetchRange(segList[i], ranges[i], referer);
     }
 }
 
@@ -1693,6 +1756,64 @@ async function warmPlayCache(fileUrl) {
     } catch (e) { /* warm gagal diam-diam; /hls tetap jalan normal */ }
 }
 
+
+/* Rewrite playlist HLS untuk player: segmen direct dibiarkan absolut,
+   sisanya lewat /hls?u=, range byte-range ditanam sebagai &zr=.
+   Mengembalikan teks + daftar segmen + ranges sejajar (untuk prefetch). */
+function rewriteHlsPlaylist(txt, playlistUrl) {
+    const base = new URL(playlistUrl);
+    const segList = [];
+    const ranges = [];
+    let pendingRange = null;
+    const out = txt.split("\n").map(line => {
+        const t = line.trim();
+        const br = /^#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?/.exec(t);
+        if (br) pendingRange = { len: parseInt(br[1], 10), off: parseInt(br[2] || "0", 10) };
+        if (!t || t.startsWith("#")) {
+            return line.replace(/URI="([^"]+)"/g, (_, x) => { const abs = new URL(x, base).toString(); return isDirectSegUrl(abs) ? 'URI="' + abs + '"' : 'URI="/hls?u=' + encodeURIComponent(abs) + '"'; });
+        }
+        const abs = new URL(t, base).toString();
+        segList.push(abs);
+        ranges.push(pendingRange ? pendingRange.off + "-" + (pendingRange.off + pendingRange.len - 1) : null);
+        if (isDirectSegUrl(abs)) { pendingRange = null; return abs; }
+        const zr = pendingRange ? "&zr=" + pendingRange.off + "-" + (pendingRange.off + pendingRange.len - 1) : "";
+        pendingRange = null;
+        return "/hls?u=" + encodeURIComponent(abs) + zr;
+    }).join("\n");
+    return { txt: out, segList, ranges };
+}
+
+/* Warm Dewasa 18+ saat /play di-resolve (termasuk prefetch warmPlay dari
+   UI saat detail dibuka): ambil playlist sekarang (upstream 2-6 dtk),
+   simpan ke m3u8Cache, lalu prefetch 6 segmen pertama paralel dengan
+   Range persis. Klik Putar sesudahnya: /play cache + playlist cache +
+   seg0 dari memori, bukan resolve+playlist+segmen dingin berurutan
+   (terukur total 26 dtk sebelum ini). Fire-and-forget. */
+async function warmAdultPlaylist(fileUrl, embedUrl) {
+    try {
+        if (m3u8CacheGet(fileUrl)) return;
+        const r = await fetch(fileUrl, {
+            signal: AbortSignal.timeout(30000),
+            headers: {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Referer": embedUrl || "https://bezplay.xyz/",
+            },
+        });
+        if (!r.ok) return;
+        const raw = await r.text();
+        if (!raw.includes("#EXTM3U")) return;
+        for (const m of raw.matchAll(/https?:\/\/[^"'\s<>]+/g)) {
+            try { allowDynamicHost(m[0]); } catch (e) {}
+        }
+        const { txt, segList, ranges } = rewriteHlsPlaylist(raw, fileUrl);
+        for (let i = 0; i < segList.length; i++) {
+            segIndex.set(segList[i], { list: segList, idx: i, ranges, referer: embedUrl });
+            if (embedUrl) registerSohibReferer(segList[i], embedUrl);
+        }
+        m3u8CacheSet(fileUrl, txt, segList, false, ranges);
+        segWarmRanges(segList, ranges, embedUrl, 0, 6);
+    } catch (e) { /* warm gagal diam-diam; jalur normal tetap jalan */ }
+}
 
 // Proxy poster gambar (fix "No Poster"): browser HP tidak bisa memuat gambar
 // langsung dari lk21asia/layarkaca21 (hotlink/filter ISP), jadi gambar
@@ -1763,18 +1884,39 @@ app.get("/hls", async (req, res) => {
         : (isVidcuy
         ? (sohib21RefererFor(u) || "https://vidcuy.xyz/")
         : ((/\.sssrr\.org$/.test(h)) ? (sohib21RefererFor(u) || "")
-        : ((/(bezplay|barplay)\.xyz$/.test(h)) ? (sohib21RefererFor(u) || "https://" + h.replace(/^[^.]+\./, "") + "/") : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/")))))));
+        : ((/(bezplay|barplay)\.xyz$|^amb[ae]r\./.test(h)) ? (sohib21RefererFor(u) || "https://bezplay.xyz/") : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/")))))));
     // m3u8 dari cache (playlist VOD statis, TTL 5 mnt) — hemat ~3-4 dtk
     // per playlist. Tetap panaskan 10 segmen pertama dari segList tersimpan.
     if (u.includes(".m3u8")) {
         const mhit = m3u8CacheGet(u);
         if (mhit) {
-            if (mhit.segList && mhit.segList.length && !mhit.directSegs) segWarmAhead(mhit.segList, -1, 10);
+            if (mhit.ranges) segWarmRanges(mhit.segList, mhit.ranges, sohib21RefererFor(u), 0, 6);
+            else if (mhit.segList && mhit.segList.length && !mhit.directSegs) segWarmAhead(mhit.segList, -1, 10);
             res.set("Content-Type", "application/vnd.apple.mpegurl");
             res.set("Cache-Control", "no-store");
             res.set("X-Zona-Cache", "HIT-m3u8");
             return res.send(mhit.txt);
         }
+    }
+    // Segmen byte-range dari cache prefetch: sajikan sebelum fetch upstream
+    // (fetch dulu = seg0 tetap membayar upstream lambat walau sudah di memori).
+    if (req.query.zr && /^(\d+)-(\d+)$/.test(req.query.zr)) {
+        const cachedRange = segCacheGet(u + "|" + req.query.zr);
+        if (cachedRange) {
+            const ent0 = segIndex.get(u);
+            if (ent0 && ent0.ranges) segWarmRanges(ent0.list, ent0.ranges, ent0.referer || ref, ent0.idx + 1, 6);
+            hlsLog("seg-range-cache", u, 206, cachedRange.buf.length, null);
+            res.status(206);
+            res.set("Content-Type", "video/mp2t");
+            res.set("Content-Range", "bytes " + req.query.zr + "/" + (cachedRange.total || "*"));
+            res.set("Content-Length", String(cachedRange.buf.length));
+            res.set("Accept-Ranges", "bytes");
+            res.set("Cache-Control", "public, max-age=86400");
+            res.set("X-Zona-Cache", "HIT-range");
+            return res.send(cachedRange.buf);
+        }
+        const ent1 = segIndex.get(u);
+        if (ent1 && ent1.ranges) segWarmRanges(ent1.list, ent1.ranges, ent1.referer || ref, ent1.idx + 1, 6);
     }
     try {
         // Sohib21 VIDCUY MP4: teruskan Range browser ke upstream (player
@@ -1846,30 +1988,20 @@ app.get("/hls", async (req, res) => {
             // ambil langsung ke upstream (CORS *, tanpa cek Referer);
             // yang lain tetap lewat /hls?u= (tokenized / belum teruji).
             const directSegs = segList.length > 0 && segList.every(isDirectSegUrl);
-            let pendingRange = null;
-            txt = txt.split("\n").map(line => {
-                const t = line.trim();
-                const br = /^#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?/.exec(t);
-                if (br) pendingRange = { len: parseInt(br[1], 10), off: parseInt(br[2] || "0", 10) };
-                if (!t || t.startsWith("#")) {
-                    // rewrite URI="..." di tag
-                    return line.replace(/URI="([^"]+)"/g, (_, x) => { const abs = new URL(x, base).toString(); return isDirectSegUrl(abs) ? 'URI="' + abs + '"' : 'URI="/hls?u=' + encodeURIComponent(abs) + '"'; });
-                }
-                const abs = new URL(t, base).toString();
-                if (isDirectSegUrl(abs)) { pendingRange = null; return abs; }
-                // hls.js meminta bytes=0- untuk segmen byte-range, jadi
-                // range playlist ditanam ke URL proxy agar proxy memotong
-                // persis; tag BYTERANGE dibiarkan untuk player native.
-                const zr = pendingRange ? "&zr=" + pendingRange.off + "-" + (pendingRange.off + pendingRange.len - 1) : "";
-                pendingRange = null;
-                return "/hls?u=" + encodeURIComponent(abs) + zr;
-            }).join("\n");
+            const rw = rewriteHlsPlaylist(txt, u);
+            txt = rw.txt;
+            const ranges = rw.ranges;
+            const hasRanges = ranges.some(Boolean);
             if (segList.length) {
-                for (let i = 0; i < segList.length; i++) segIndex.set(segList[i], { list: segList, idx: i });
+                for (let i = 0; i < segList.length; i++) {
+                    segIndex.set(segList[i], { list: segList, idx: i, ranges, referer: ref });
+                    if (hasRanges) registerSohibReferer(segList[i], ref);
+                }
                 if (segIndex.size > 20000) { for (const k of segIndex.keys()) { segIndex.delete(k); if (segIndex.size <= 15000) break; } }
-                if (!directSegs && !txt.includes("&zr=")) segWarmAhead(segList, -1, 10); // byte-range: jangan prefetch file penuh
+                if (hasRanges) segWarmRanges(segList, ranges, ref, 0, 6); // byte-range: prefetch Range persis, bukan file penuh
+                else if (!directSegs) segWarmAhead(segList, -1, 10);
             }
-            m3u8CacheSet(u, txt, segList, directSegs);
+            m3u8CacheSet(u, txt, segList, directSegs, hasRanges ? ranges : null);
             res.set("Content-Type", "application/vnd.apple.mpegurl");
             res.set("Cache-Control", "no-store");
             res.set("X-Zona-Cache", "MISS-m3u8");
@@ -1893,7 +2025,7 @@ app.get("/hls", async (req, res) => {
         // Kalau segmen sedang di-prefetch (mis. warm saat /play), tunggu
         // hasilnya daripada fetch ganda berebut bandwidth ke CDN lambat.
         // Prefetch gagal -> segInflight hilang -> lanjut fetch langsung.
-        if (!req.headers.range && segInflight.has(u)) {
+        if (!req.headers.range && !req.query.zr && segInflight.has(u)) {
             const t0 = Date.now();
             let waited = null;
             while (Date.now() - t0 < 30000) {
