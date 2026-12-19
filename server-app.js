@@ -1913,7 +1913,7 @@ function hlsLog(kind, url, status, bytes, expected, err) {
 app.get("/hls", async (req, res) => {
     if (!rateLimit(req, res, 900, 60000)) return;
     let u = req.query.u;
-    let zrQ = zrQ || null;
+    let zrQ = req.query.zr || null;
     if (!u && req.query.s) {
         const sm = /^([a-f0-9]{12})\.(\d+)$/.exec(String(req.query.s));
         const reg = sm && segRegistry.get(sm[1]);
