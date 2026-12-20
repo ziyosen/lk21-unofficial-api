@@ -252,11 +252,23 @@ async function go(kind){
         {href:'semi-philippines',name:'Semi Philippines'},
       ];
       const chipDewasa=x=>`<button class="chip chip-adult" onclick="goCat('/movies/adult/${x.href}','Dewasa 18+ — ${x.name}',1)"><span class="chip-18">18+</span>${x.name}</button>`;
+      // Bos 21 Des 2026: Dewasa 18+ ditutup kata "Lainnya" — klik
+      // Lainnya baru keluar Dewasa 18+ (Semi Jepang/Korea/Philippines).
       v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${umum.length} pilihan</p></div>
-      <div class="chips">${umum.map(chip).join('')}</div>
-      <div class="adult-sep" aria-hidden="true"></div>
-      <div class="pagehead" style="padding-top:6px"><h1>Dewasa <span class="adult-badge">18+</span></h1></div>
-      <div class="chips">${dewasa.map(chipDewasa).join('')}</div>`;
+      <div class="chips">${umum.map(chip).join('')}<button class="chip" id="adult-more" aria-expanded="false" aria-controls="adult-box">Lainnya</button></div>
+      <div id="adult-box" hidden>
+        <div class="adult-sep" aria-hidden="true"></div>
+        <div class="pagehead" style="padding-top:6px"><h1>Dewasa <span class="adult-badge">18+</span></h1></div>
+        <div class="chips">${dewasa.map(chipDewasa).join('')}</div>
+      </div>`;
+      const more=document.getElementById('adult-more'), box=document.getElementById('adult-box');
+      more.onclick=()=>{
+        const open=box.hidden;
+        box.hidden=!open;
+        more.textContent=open?'Tutup':'Lainnya';
+        more.setAttribute('aria-expanded',String(open));
+        if(open) box.scrollIntoView({behavior:'smooth',block:'nearest'});
+      };
     } else {
       v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${items.length} pilihan</p></div>
       <div class="chips">${items.map(chip).join('')}</div>`;
