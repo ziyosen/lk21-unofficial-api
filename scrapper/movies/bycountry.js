@@ -1,22 +1,132 @@
-const { fetchListingsMulti } = require("../bases");
+const cheerio = require("cheerio");
+const { fetchListingsMulti, fetchDetail } = require("../bases");
 require("dotenv").config()
 
 /* Listing film per negara (23 Des 2026, contoh endpoint Bos:
    tv14.lk21official.cc/populer/type/movie/country/usa).
    Dua pola digabung dedup slug: /country/<slug> (mirror WP, terbaru)
    + /populer/type/movie/country/<slug> (lk21official tv14, populer
-   khusus movie). */
-async function getMovieByCountry(countryid, page = 1) {
-    try{
-        const p = Math.max(1, page);
-        return await fetchListingsMulti([
-            (base) => p > 1 ? `${base}country/${countryid}/page/${p}/` : `${base}country/${countryid}`,
-            (base) => p > 1 ? `${base}populer/type/movie/country/${countryid}/page/${p}` : `${base}populer/type/movie/country/${countryid}`,
-        ]);
-    } catch(err){
-        console.log("error: ", err.message);
-        throw err;
+   khusus movie).
+
+   Filter negara utama (23 Des 2026, Bos: Yunani/Spanyol/semuanya
+   campur aduk): taksonomi sumber memasukkan semua negara ko-produksi,
+   jadi halaman Yunani berisi film yang negara utamanya Jerman/AS/
+   Perancis dll. (audit 46 negara: Yunani cuma 8/24, Belgia 5/24,
+   Spanyol 14/24 + 6 USA di 24 teratas), plus series ikut masuk dari
+   pola /country. Sekarang series dibuang dan tiap film diverifikasi
+   negara utamanya dari halaman detail (label "Negara" pertama, sama
+   seperti yang ditampilkan UI detail); hanya yang persis negara
+   terpilih yang tampil. Negara per slug di-cache 24 jam dan hasil
+   listing 30 menit supaya verifikasi detail tidak dibayar berulang. */
+
+const NAMA_NEGARA = {
+    "usa": ["united states", "usa", "united states of america"],
+    "uk": ["united kingdom", "uk", "great britain"],
+    "south-korea": ["south korea", "korea"],
+    "hong-kong": ["hong kong"],
+    "czech-republic": ["czech republic", "czechia"],
+    "south-africa": ["south africa"],
+    "new-zealand": ["new zealand"],
+    "netherlands": ["netherlands", "holland"],
+    "russia": ["russia", "russian federation"],
+    "turkey": ["turkey", "turkiye", "türkiye"],
+    "vietnam": ["vietnam", "viet nam"],
+    "iran": ["iran"],
+};
+
+function namaDiterima(countryid) {
+    const id = String(countryid || "").toLowerCase();
+    return NAMA_NEGARA[id] || [id.replace(/-/g, " ")];
+}
+
+const countryCache = new Map(); // slug -> { country, ts }
+const countryInflight = new Map(); // slug -> Promise<string|null>
+const COUNTRY_TTL = 24 * 3600 * 1000;
+const COUNTRY_NEG_TTL = 30 * 60 * 1000;
+const COUNTRY_CACHE_MAX = 5000;
+
+async function primaryCountry(slug) {
+    const hit = countryCache.get(slug);
+    if (hit && Date.now() - hit.ts < (hit.country ? COUNTRY_TTL : COUNTRY_NEG_TTL)) {
+        return hit.country;
     }
+    if (countryInflight.has(slug)) return countryInflight.get(slug);
+    const p = (async () => {
+        let country = null;
+        try {
+            const { data } = await fetchDetail(slug);
+            const $ = cheerio.load(data);
+            country = ($("p").filter((i, el) =>
+                $(el).find("span").first().text().trim().startsWith("Negara"))
+                .find("a").first().text().trim()) || null;
+            if (country === "N/A") country = null;
+        } catch (e) { country = null; }
+        if (countryCache.size >= COUNTRY_CACHE_MAX) {
+            countryCache.delete(countryCache.keys().next().value);
+        }
+        countryCache.set(slug, { country, ts: Date.now() });
+        countryInflight.delete(slug);
+        return country;
+    })();
+    countryInflight.set(slug, p);
+    // Batas tunggu per film: detail macet tidak boleh menggantung
+    // halaman negara; film itu dilewati (tidak terbukti negaranya).
+    return Promise.race([
+        p,
+        new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
+    ]);
+}
+
+async function filterNegaraUtama(movies, countryid) {
+    const diterima = new Set(namaDiterima(countryid));
+    const kandidat = (movies || []).filter((m) => m && m.slug && !m.is_series);
+    const hasil = new Array(kandidat.length).fill(null);
+    let idx = 0;
+    async function worker() {
+        while (idx < kandidat.length) {
+            const i = idx++;
+            const m = kandidat[i];
+            const country = await primaryCountry(m.slug);
+            if (country && diterima.has(country.toLowerCase())) {
+                hasil[i] = { ...m, country };
+            }
+        }
+    }
+    await Promise.all(Array.from({ length: Math.min(8, kandidat.length) }, worker));
+    return hasil.filter(Boolean);
+}
+
+const listingCache = new Map(); // country:page -> { ts, val }
+const listingInflight = new Map();
+const LISTING_TTL = 30 * 60 * 1000;
+
+async function getMovieByCountry(countryid, page = 1) {
+    const p = Math.max(1, page);
+    const key = String(countryid).toLowerCase() + ":" + p;
+    const hit = listingCache.get(key);
+    if (hit && Date.now() - hit.ts < LISTING_TTL) return hit.val;
+    if (listingInflight.has(key)) return listingInflight.get(key);
+    const job = (async () => {
+        try {
+            const { total_pages, movies } = await fetchListingsMulti([
+                (base) => p > 1 ? `${base}country/${countryid}/page/${p}/` : `${base}country/${countryid}`,
+                (base) => p > 1 ? `${base}populer/type/movie/country/${countryid}/page/${p}` : `${base}populer/type/movie/country/${countryid}`,
+            ]);
+            const bersih = await filterNegaraUtama(movies, countryid);
+            const val = { total_pages, movies: bersih };
+            // Hasil kosong bisa karena detail gagal sesaat; jangan
+            // dikunci di cache, biar request berikut mencoba lagi.
+            if (bersih.length) listingCache.set(key, { ts: Date.now(), val });
+            return val;
+        } catch (err) {
+            console.log("error: ", err.message);
+            throw err;
+        } finally {
+            listingInflight.delete(key);
+        }
+    })();
+    listingInflight.set(key, job);
+    return job;
 }
 
 module.exports = {
