@@ -197,9 +197,7 @@ function decodeJuicycodes(payload) {
         .map((c) => String.fromCharCode(parseInt(c, 10) % 1000 - salt)).join("");
 }
 
-async function adultPlay(slug) {
-    const raw = rawAdultSlug(slug);
-    const { base, parsed: d } = await fetchAdultDetail(raw);
+async function resolveAdultEmbed(base, d, raw) {
     if (!d.embed) return null;
     /* Token HLS juicycodes terikat cara embed diminta: fetch polos dengan
        Referer halaman detail (pola browser) menghasilkan token yang
@@ -223,6 +221,25 @@ async function adultPlay(slug) {
     const file = src.replace(/\\\//g, "/");
     if (!/^https:\/\/[a-z]+\.(bezplay|barplay)\.xyz\//.test(file)) return null;
     return { title: d.title, poster: d.image, file, embed: d.embed, base };
+}
+
+async function adultPlay(slug) {
+    const raw = rawAdultSlug(slug);
+    const first = await fetchAdultDetail(raw);
+    const got = await resolveAdultEmbed(first.base, first.parsed, raw).catch(() => null);
+    if (got) return got;
+    /* Embed mirror pertama bisa mati/transient padahal mirror lain
+       punya embed hidup untuk judul yang sama (terukur Nightbird /
+       Secret Door 404 sesaat) — coba mirror sisanya sebelum menyerah. */
+    for (const base of ADULT_BASES) {
+        if (base === first.base) continue;
+        try {
+            const resp = await ambil(base + raw + "/");
+            const alt = await resolveAdultEmbed(base, parseAdultDetail(resp.data, raw), raw).catch(() => null);
+            if (alt) return alt;
+        } catch (e) { /* mirror ini gagal, lanjut */ }
+    }
+    return null;
 }
 
 module.exports = {
