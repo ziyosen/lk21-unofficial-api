@@ -424,6 +424,19 @@ app.use((req, res, next) => {
 });
 const corsOrigins = (process.env.CORS_ORIGINS || "https://zone-cinema.xinquins.de5.net,https://nonton.xinquins.de5.net").split(",").map((x) => x.trim());
 app.use(cors({ origin: (origin, cb) => cb(null, !origin || corsOrigins.includes(origin)) }));
+/* Cache HTTP katalog publik (23 Des 2026): browser/CDN memakai ulang listing
+   5 menit + stale-while-revalidate. Hanya JSON 200 katalog umum. */
+const CATALOG_CACHE_RE = /^\/(movies\/(latest|genres|years|countries|genre\/[^/]+|year\/[^/]+|country\/[^/]+)|series\/(maraton-drakor|genres|genre\/[^/]+|countries|country\/[^/]+|years|year\/[^/]+)|search)$/;
+app.use((req, res, next) => {
+    if (req.method === "GET" && CATALOG_CACHE_RE.test(req.path)) {
+        const json = res.json.bind(res);
+        res.json = (body) => {
+            if (res.statusCode === 200) res.set("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=1800");
+            return json(body);
+        };
+    }
+    next();
+});
 
 /* Validasi input (audit keamanan 20 Des 2026): slug/genre/negara/kategori
    hanya pola slug WP; page 1..100; query pencarian maks 100 char.
@@ -2341,7 +2354,14 @@ app.use((req, res, next) => {
         return res.status(404).json({ status: false, message: "Tidak ditemukan" });
     next();
 });
-app.use(express.static(__dirname + "/public", { dotfiles: "deny", index: "index.html" }));
+app.use(express.static(__dirname + "/public", {
+    dotfiles: "deny", index: "index.html",
+    setHeaders(res, filePath) {
+        if (filePath.endsWith(".html")) res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+        else if (filePath.includes("/_astro/")) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        else res.setHeader("Cache-Control", "public, max-age=86400");
+    }
+}));
 
 // API root
 app.get("/api", (_, res) => {

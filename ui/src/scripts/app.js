@@ -67,7 +67,7 @@ async function viewHome(){
   try{
     const d=await jget(ROWS[0].base+'?page=1');
     heroList=(d.results||[]).slice(0,5);
-    renderHero(); buildRows();
+    renderHero(); buildRows(d);
   }catch(e){
     v.innerHTML=`<div class="pagehead"><h1>Ups, ada kendala</h1><p>Gagal memuat: ${esc(e.message)} — coba refresh.</p></div>`;
   }
@@ -106,7 +106,7 @@ function renderHero(){
   </div>
   <div id="rows"></div>`;
 }
-function buildRows(){
+function buildRows(firstData){
   const c=document.getElementById('rows');
   if(!c) return;
   c.innerHTML=ROWS.map((r,i)=>`
@@ -120,7 +120,7 @@ function buildRows(){
     </div>`).join('');
   ROWS.forEach(async (r,i)=>{
     try{
-      const d=await jget(r.base+'?page=1');
+      const d=(i===0&&firstData)?firstData:await jget(r.base+'?page=1');
       const el=document.getElementById('row-'+i);
       if(el) el.innerHTML=(d.results||[]).slice(0,24).map((m,j)=>card(m,r.rank?j+1:0)).join('');
     }catch(e){
