@@ -1,12 +1,48 @@
 const { fetchMovieLinkList } = require("./fallback");
 require("dotenv").config()
 
+// Negara di luar menu homepage yang taksonominya ada di sumber dan
+// terverifikasi berisi lewat /movies/country/<slug> (23 Des 2026,
+// perintah Bos: bagian negara yg belum ada tambahin lengkapin).
+// Menu homepage cuma 19 negara; slug di bawah semua mengembalikan
+// daftar film (19-48 judul halaman 1 saat diaudit). Slug yang 500/
+// kosong (hungary, iceland, pakistan, dll.) sengaja tidak dimasukkan.
+const EXTRA_COUNTRIES = [
+    { name: "Afrika Selatan", href: "south-africa" },
+    { name: "Argentina", href: "argentina" },
+    { name: "Austria", href: "austria" },
+    { name: "Bangladesh", href: "bangladesh" },
+    { name: "Belanda", href: "netherlands" },
+    { name: "Belgia", href: "belgium" },
+    { name: "Brasil", href: "brazil" },
+    { name: "Ceko", href: "czech-republic" },
+    { name: "Denmark", href: "denmark" },
+    { name: "Finlandia", href: "finland" },
+    { name: "Iran", href: "iran" },
+    { name: "Irlandia", href: "ireland" },
+    { name: "Israel", href: "israel" },
+    { name: "Kolombia", href: "colombia" },
+    { name: "Mesir", href: "egypt" },
+    { name: "Nigeria", href: "nigeria" },
+    { name: "Norwegia", href: "norway" },
+    { name: "Polandia", href: "poland" },
+    { name: "Portugal", href: "portugal" },
+    { name: "Selandia Baru", href: "new-zealand" },
+    { name: "Singapura", href: "singapore" },
+    { name: "Spanyol", href: "spain" },
+    { name: "Swedia", href: "sweden" },
+    { name: "Swiss", href: "switzerland" },
+    { name: "Turki", href: "turkey" },
+    { name: "Vietnam", href: "vietnam" },
+    { name: "Yunani", href: "greece" },
+];
+
 async function getCountriesMovies() {
     try{
         // Daftar negara dibaca dari homepage base pertama yang memberi
         // hasil (lk21asia -> LK21_BASE_MOVIES_2 -> _3, lihat fallback.js).
         // Sebelum patch: hanya LK21_BASE_MOVIE — 500 saat lk21asia mati.
-        return await fetchMovieLinkList(
+        const menu = await fetchMovieLinkList(
             (base) => base,
             ($, base) => {
                 const countries = [];
@@ -22,6 +58,12 @@ async function getCountriesMovies() {
                 return countries;
             }
         );
+        const seen = new Set(menu.map((c) => c.href));
+        const extras = EXTRA_COUNTRIES.filter((c) => !seen.has(c.href));
+        // Indonesia paling depan (tidak ada di menu homepage sumber),
+        // lalu menu sumber, lalu negara tambahan urut abjad.
+        const indonesia = seen.has("indonesia") ? [] : [{ name: "Indonesia", href: "indonesia" }];
+        return [...indonesia, ...menu, ...extras];
     } catch (err){
         console.log('error: ', err);
         throw err;
