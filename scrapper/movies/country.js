@@ -58,12 +58,18 @@ async function getCountriesMovies() {
                 return countries;
             }
         );
-        const seen = new Set(menu.map((c) => c.href));
+        // Indonesia SENGAJA tidak ada (audit 23 Des 2026, perintah Bos:
+        // kalau ga ada gausah dipaksain). Slug country/indonesia di sumber
+        // isinya film asing berlatar/terkait Indonesia — dari 22 judul
+        // halaman 1 cuma 1 yang detail negaranya Indonesia (Dead Mine),
+        // sisanya AS/Jepang/Singapura/dll. Slug alternatif (indo,
+        // indonesian, film-indonesia) semua 500/kosong, jadi taksonomi
+        // film Indonesia asli memang tidak ada di sumber. Saring juga
+        // bila suatu saat slug itu muncul di menu homepage sumber.
+        const cleanMenu = menu.filter((c) => c.href !== "indonesia");
+        const seen = new Set(cleanMenu.map((c) => c.href));
         const extras = EXTRA_COUNTRIES.filter((c) => !seen.has(c.href));
-        // Indonesia paling depan (tidak ada di menu homepage sumber),
-        // lalu menu sumber, lalu negara tambahan urut abjad.
-        const indonesia = seen.has("indonesia") ? [] : [{ name: "Indonesia", href: "indonesia" }];
-        return [...indonesia, ...menu, ...extras];
+        return [...cleanMenu, ...extras];
     } catch (err){
         console.log('error: ', err);
         throw err;
