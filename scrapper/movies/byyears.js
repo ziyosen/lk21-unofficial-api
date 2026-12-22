@@ -1,4 +1,4 @@
-const { fetchListings } = require("../bases");
+const { fetchListings, fetchListingsMulti } = require("../bases");
 const { wpBases, wpByYear, mergeWpMovies, dropIdlixOnly, nonIdlixTitleKeys } = require("./wpsource");
 require("dotenv").config()
 
@@ -19,13 +19,13 @@ async function getMovieByYears(yearsid, page = 1) {
         })();
         let baseRes;
         try {
-            baseRes = await fetchListings((base) => {
-                let url = `${base}year/${yearsid}`;
-                if (page > 1){
-                    url = `${base}year/${yearsid}/page/${page}/`;
-                }
-                return url;
-            });
+            // Pola lama /year/<tahun> + pola lk21official tv14
+            // /populer/type/movie/year/<tahun> (23 Des 2026), digabung dedup.
+            const p = Math.max(1, page);
+            baseRes = await fetchListingsMulti([
+                (base) => p > 1 ? `${base}year/${yearsid}/page/${p}/` : `${base}year/${yearsid}`,
+                (base) => p > 1 ? `${base}populer/type/movie/year/${yearsid}/page/${p}` : `${base}populer/type/movie/year/${yearsid}`,
+            ]);
         } catch (e) {
             const wpMovies = await wpPromise;
             if (wpMovies.length) return { total_pages: 1, movies: wpMovies };

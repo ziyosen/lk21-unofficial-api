@@ -9,7 +9,11 @@ const { parseListing } = require("./listing");
 function movieBases() {
     // Semua base film (28 Nov 2026): 1 lk21asia + 2 layarkaca21.city + 3 lk21official
     // + 4 idlix + 5 zonafilm. /play butuh semuanya (zonafilm = byselapuix).
-    const bases = [process.env.LK21_BASE_MOVIE, process.env.LK21_BASE_MOVIE_2, process.env.LK21_BASE_MOVIE_3, process.env.LK21_BASE_MOVIE_4, process.env.LK21_BASE_MOVIE_5, process.env.LK21_BASE_MOVIE_6, process.env.LK21_BASE_MOVIE_7, process.env.LK21_BASE_TV12, process.env.LK21_BASE_NONTONDRAMA].filter(Boolean);
+    // tv14.lk21official.cc (23 Des 2026, perintah Bos): sumber lk21official
+    // terbaru, pola filter /populer/type/movie/country/<slug>. Default
+    // langsung aktif; LK21_BASE_TV14 bisa override (mis. domain pindah).
+    const tv14 = process.env.LK21_BASE_TV14 || "https://tv14.lk21official.cc/";
+    const bases = [process.env.LK21_BASE_MOVIE, process.env.LK21_BASE_MOVIE_2, process.env.LK21_BASE_MOVIE_3, process.env.LK21_BASE_MOVIE_4, process.env.LK21_BASE_MOVIE_5, process.env.LK21_BASE_MOVIE_6, process.env.LK21_BASE_MOVIE_7, process.env.LK21_BASE_TV12, process.env.LK21_BASE_NONTONDRAMA, tv14].filter(Boolean);
     return [...new Set(bases.map((b) => (b.endsWith("/") ? b : b + "/")))];
 }
 
@@ -62,6 +66,30 @@ async function fetchListings(urlForBase) {
     return { total_pages, movies };
 }
 
+/* Beberapa pola URL listing sekaligus (23 Des 2026): pola lama mirror WP
+   (/country/<slug>, /genre/<slug>, /year/<tahun>) + pola lk21official
+   tv14 (/populer/type/movie/country|genre|year/<slug>). Tiap pola
+   fetchListings sendiri (base yang tidak mendukung pola itu gagal
+   sendiri-sendiri), hasil digabung dedup slug, urutan pola pertama dulu. */
+async function fetchListingsMulti(urlFns) {
+    const settled = await Promise.allSettled(urlFns.map((fn) => fetchListings(fn)));
+    const seen = new Set();
+    const movies = [];
+    let total_pages = 0;
+    let lastErr = null;
+    for (const s of settled) {
+        if (s.status !== "fulfilled") { lastErr = s.reason; continue; }
+        if ((s.value.total_pages || 0) > total_pages) total_pages = s.value.total_pages;
+        for (const m of (s.value.movies || [])) {
+            if (!m || !m.slug || seen.has(m.slug)) continue;
+            seen.add(m.slug);
+            movies.push(m);
+        }
+    }
+    if (!movies.length) throw lastErr || new Error("Semua base film gagal / 0 hasil");
+    return { total_pages, movies };
+}
+
 /* Detail film: coba base 1, kalau gagal (404/500) coba base 2.
    Mengembalikan { base, data }. */
 async function fetchDetail(slug) {
@@ -75,4 +103,4 @@ async function fetchDetail(slug) {
     throw lastErr || new Error("Detail film tidak ditemukan di semua base");
 }
 
-module.exports = { movieBases, isPrimaryBase, fetchListings, fetchDetail };
+module.exports = { movieBases, isPrimaryBase, fetchListings, fetchListingsMulti, fetchDetail };

@@ -1,4 +1,4 @@
-const { fetchListings, isPrimaryBase } = require("../bases");
+const { fetchListings, fetchListingsMulti, isPrimaryBase } = require("../bases");
 const { wpBases, wpByCategory, mergeWpMovies, wpPostersBySlugs, dropIdlixOnly, nonIdlixTitleKeys } = require("./wpsource");
 require("dotenv").config()
 
@@ -45,12 +45,15 @@ async function fetchGenreRaw(genreid, page = 1){
     })();
     let baseRes;
     try {
-        baseRes = await fetchListings((base) => {
-            // tv12/tv13/nontondrama (17 Des 2026): genre di /genre/<slug>/
-            // page/N (slug Inggris); /category/<slug>/ 404 di sumber ini
-            // (dulu genre 500). idSlug/isPrimaryBase warisan lk21asia.
-            return `${base}genre/${enSlug}/page/${Math.max(1, page)}`;
-        });
+        // tv12/tv13/nontondrama (17 Des 2026): genre di /genre/<slug>/
+        // page/N (slug Inggris). tv14 lk21official (23 Des 2026, contoh
+        // Bos /populer/type/movie/country/usa): pola filter populer
+        // /populer/type/movie/genre/<slug>. Dua pola digabung dedup.
+        const p = Math.max(1, page);
+        baseRes = await fetchListingsMulti([
+            (base) => `${base}genre/${enSlug}/page/${p}`,
+            (base) => p > 1 ? `${base}populer/type/movie/genre/${enSlug}/page/${p}` : `${base}populer/type/movie/genre/${enSlug}`,
+        ]);
     } catch (e) {
         const wpMovies = await wpPromise;
         if (wpMovies.length) return { total_pages: 1, movies: wpMovies };
