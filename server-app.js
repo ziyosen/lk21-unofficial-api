@@ -1788,54 +1788,73 @@ function segWarmAhead(list, idx, n) {
    Referer embed + UA Chrome penuh (tanpa itu upstream 401 / file penuh).
    Hasil disimpan per url|zr; /hls menyajikan dari cache sebelum fetch. */
 const RANGE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-/* Fetch satu potongan byte-range sebagai 4 sub-range paralel: upstream
-   juicycodes membatasi throughput per koneksi (~66-90KB/s terukur),
-   segmen 1-1,5MB butuh 15-17 dtk satu koneksi. Mengembalikan
-   { chunks: [Promise<Buffer>...], total } atau null bila upstream
-   mengabaikan Range / gagal (pemanggil fallback fetch tunggal). */
-async function fetchRangeChunks(url, zr, referer) {
+/* Stream satu segmen byte-range sebagai potongan 256KB paralel
+   (maks 6 koneksi), ditulis berurutan lewat onChunk(buf,total) begitu
+   potongan itu utuh. Cara lama (4 chunk besar + tunggu header semua
+   chunk) membuat byte pertama menunggu chunk paling lambat: terukur
+   23 Des 2026 seg0 first-byte 59 dtk padahal segmen utuh mengalir
+   ~1,5 dtk sesudahnya. Potongan yang header-nya macet >6 dtk dibatalkan
+   dan dicoba ulang koneksi baru (maks 4x), bukan ditunggu 60 dtk. */
+async function fetchRangePiece(url, a, b, referer) {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+        const ctl = new AbortController();
+        let timer = setTimeout(() => ctl.abort(), 6000);
+        try {
+            const r = await fetchChecked(url, {
+                signal: ctl.signal,
+                headers: { "User-Agent": RANGE_UA, "Referer": referer || "https://bezplay.xyz/", "Range": "bytes=" + a + "-" + b },
+            });
+            clearTimeout(timer);
+            const cr = r.headers.get("content-range") || "";
+            if (r.status !== 206 || !cr.startsWith("bytes " + a + "-" + b + "/")) {
+                try { if (r.body) await r.body.cancel(); } catch (e) {}
+                throw new Error("range tidak dihormati upstream: " + r.status + " " + cr);
+            }
+            timer = setTimeout(() => ctl.abort(), 20000);
+            const buf = Buffer.from(await r.arrayBuffer());
+            clearTimeout(timer);
+            if (buf.length !== b - a + 1) throw new Error("chunk ukuran salah");
+            return { buf, total: parseInt(cr.split("/")[1], 10) || null };
+        } catch (e) { clearTimeout(timer); lastErr = e; }
+    }
+    throw lastErr || new Error("range piece gagal");
+}
+async function streamRangePieces(url, zr, referer, onChunk) {
     const m = /^(\d+)-(\d+)$/.exec(zr || "");
     if (!m) return null;
     const start = parseInt(m[1], 10), end = parseInt(m[2], 10);
-    const len = end - start + 1;
-    const n = len >= 512 * 1024 ? 4 : 1;
-    const part = Math.ceil(len / n);
+    const PIECE = 256 * 1024, CONC = 6;
     const jobs = [];
-    for (let i = 0; i < n; i++) {
-        const a = start + i * part, b = Math.min(end, a + part - 1);
-        if (a > b) break;
-        jobs.push({ a, b });
-    }
-    const resps = await Promise.all(jobs.map(async ({ a, b }) => {
-        const r = await fetchChecked(url, {
-            signal: AbortSignal.timeout(60000),
-            headers: { "User-Agent": RANGE_UA, "Referer": referer || "https://bezplay.xyz/", "Range": "bytes=" + a + "-" + b },
-        });
-        const cr = r.headers.get("content-range") || "";
-        if (r.status !== 206 || !cr.startsWith("bytes " + a + "-" + b + "/")) {
-            try { if (r.body) await r.body.cancel(); } catch (e) {}
-            throw new Error("range tidak dihormati upstream: " + r.status + " " + cr);
+    for (let a = start; a <= end; a += PIECE) jobs.push({ a, b: Math.min(end, a + PIECE - 1) });
+    const pending = new Array(jobs.length);
+    let nextStart = 0, total = null, bytes = 0;
+    const startUpTo = (idx) => {
+        while (nextStart < jobs.length && nextStart <= idx + CONC - 1) {
+            const j = jobs[nextStart];
+            const p = fetchRangePiece(url, j.a, j.b, referer);
+            p.catch(() => {}); // penolakan ditangani saat giliran await di bawah
+            pending[nextStart++] = p;
         }
-        return { r, total: parseInt(cr.split("/")[1], 10) || null, want: b - a + 1 };
-    }));
-    return {
-        total: resps[0].total,
-        chunks: resps.map(({ r, want }) => r.arrayBuffer().then((ab) => {
-            const buf = Buffer.from(ab);
-            if (buf.length !== want) throw new Error("chunk ukuran salah");
-            return buf;
-        })),
     };
+    for (let i = 0; i < jobs.length; i++) {
+        startUpTo(i);
+        const piece = await pending[i];
+        if (piece.total) total = piece.total;
+        bytes += piece.buf.length;
+        await onChunk(piece.buf, total);
+    }
+    return { bytes, total };
 }
 async function segPrefetchRange(url, zr, referer) {
     const key = url + "|" + zr;
     if (segCacheGet(key) || segInflight.has(key)) return;
     segInflight.add(key);
     try {
-        const got = await fetchRangeChunks(url, zr, referer);
+        const bufs = [];
+        const got = await streamRangePieces(url, zr, referer, (buf) => { bufs.push(buf); });
         if (!got) return;
-        const buf = Buffer.concat(await Promise.all(got.chunks));
-        segCacheSet(key, buf, "video/mp2t", got.total);
+        segCacheSet(key, Buffer.concat(bufs), "video/mp2t", got.total);
     } catch (e) { /* prefetch gagal diam-diam; request asli fetch langsung */ }
     finally { segInflight.delete(key); }
 }
@@ -1846,12 +1865,6 @@ async function segWarmRanges(segList, ranges, referer, fromIdx, n) {
     if (!segList || !ranges) return;
     for (let i = fromIdx; i < Math.min(segList.length, fromIdx + n); i++) {
         if (segList[i] && ranges[i]) await segPrefetchRange(segList[i], ranges[i], referer);
-    }
-}
-function segWarmRanges(segList, ranges, referer, fromIdx, n) {
-    if (!segList || !ranges) return;
-    for (let i = fromIdx; i < Math.min(segList.length, fromIdx + n); i++) {
-        if (segList[i] && ranges[i]) segPrefetchRange(segList[i], ranges[i], referer);
     }
 }
 
@@ -1952,7 +1965,8 @@ function rewriteHlsPlaylist(txt, playlistUrl, shortId) {
    (terukur total 26 dtk sebelum ini). Fire-and-forget. */
 async function warmAdultPlaylist(fileUrl, embedUrl) {
     try {
-        if (m3u8CacheGet(fileUrl)) return;
+        const hit = m3u8CacheGet(fileUrl);
+        if (hit) { if (hit.ranges) segWarmRanges(hit.segList, hit.ranges, embedUrl, 0, 4); return; }
         const r = await fetchChecked(fileUrl, {
             signal: AbortSignal.timeout(30000),
             headers: {
@@ -1980,7 +1994,7 @@ async function warmAdultPlaylist(fileUrl, embedUrl) {
     } catch (e) { /* warm gagal diam-diam; jalur normal tetap jalan */ }
 }
 
-const IMG_HOST_RE = /(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|(^|\.)lk21movie\.mom$|(^|\.)tompkinsworkforceny\.org$|(^|\.)nontonfilm21\.live$|^159\.223\.68\.21$/;
+const IMG_HOST_RE = /(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|(^|\.)lk21movie\.mom$|(^|\.)tompkinsworkforceny\.org$|(^|\.)nontonfilm21\.live$|(^|\.)exteriorcontractors\.org$|(^|\.)lk21film\.click$|^159\.223\.68\.21$/;
 const HLS_HOST_RE = /(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$|(^|\.)sssrr\.org$/;
 const hlsHostAllowed = (h) => HLS_HOST_RE.test(h) || dynamicHostAllowed(h);
 
@@ -2102,34 +2116,36 @@ app.get("/hls", async (req, res) => {
             res.set("X-Zona-Cache", "HIT-range");
             return res.send(cachedRange.buf);
         }
-        const ent1 = segIndex.get(u);
-        if (ent1 && ent1.ranges) segWarmRanges(ent1.list, ent1.ranges, ent1.referer || ref, ent1.idx + 1, 4);
+        /* Warm segmen berikutnya JANGAN sebelum segmen ini selesai:
+           prefetch paralel berebut koneksi upstream dan memperlambat
+           segmen yang sedang ditunggu player (terukur first-byte 59 dtk). */
     }
-    // Segmen byte-range cache-miss: fetch 4 sub-range paralel dan stream
-    // berurutan (chunk pertama ~250KB tiba jauh lebih cepat daripada
-    // segmen utuh satu koneksi). Gagal sebelum byte pertama -> fallback
-    // jalur fetch tunggal di bawah.
+    // Segmen byte-range cache-miss: stream potongan 256KB berurutan,
+    // header dikirim bersama potongan pertama. Gagal sebelum byte
+    // pertama -> fallback jalur fetch tunggal di bawah.
     if (zrQ && /^(\d+)-(\d+)$/.test(zrQ)) {
         try {
-            const got = await fetchRangeChunks(u, zrQ, ref);
-            if (got) {
-                const zm = /^(\d+)-(\d+)$/.exec(zrQ);
-                res.status(206);
-                res.set("Content-Type", "video/mp2t");
-                res.set("Content-Range", "bytes " + zrQ + "/" + (got.total || "*"));
-                res.set("Content-Length", String(parseInt(zm[2], 10) - parseInt(zm[1], 10) + 1));
-                res.set("Accept-Ranges", "bytes");
-                res.set("Cache-Control", "public, max-age=86400");
-                res.set("X-Zona-Cache", "MISS-chunked");
-                const bufs = [];
-                for (const chunkP of got.chunks) {
-                    const buf = await chunkP;
-                    bufs.push(buf);
-                    if (!res.write(buf)) await new Promise(ok => res.once("drain", ok));
+            const zm = /^(\d+)-(\d+)$/.exec(zrQ);
+            const bufs = [];
+            const got = await streamRangePieces(u, zrQ, ref, async (buf, total) => {
+                if (!res.headersSent) {
+                    res.status(206);
+                    res.set("Content-Type", "video/mp2t");
+                    res.set("Content-Range", "bytes " + zrQ + "/" + (total || "*"));
+                    res.set("Content-Length", String(parseInt(zm[2], 10) - parseInt(zm[1], 10) + 1));
+                    res.set("Accept-Ranges", "bytes");
+                    res.set("Cache-Control", "public, max-age=86400");
+                    res.set("X-Zona-Cache", "MISS-chunked");
                 }
+                bufs.push(buf);
+                if (!res.write(buf)) await new Promise(ok => res.once("drain", ok));
+            });
+            if (got) {
                 res.end();
                 segCacheSet(u + "|" + zrQ, Buffer.concat(bufs), "video/mp2t", got.total);
-                hlsLog("seg-range-chunked", u, 206, bufs.reduce((a, b) => a + b.length, 0), null);
+                hlsLog("seg-range-chunked", u, 206, got.bytes, null);
+                const ent1 = segIndex.get(u);
+                if (ent1 && ent1.ranges) segWarmRanges(ent1.list, ent1.ranges, ent1.referer || ref, ent1.idx + 1, 4);
                 return;
             }
         } catch (e) {
