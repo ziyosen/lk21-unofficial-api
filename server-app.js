@@ -522,6 +522,36 @@ const API_PROXY_ALLOW = [
 ];
 async function proxyUpstream(req, res, upstreamPath, opts) {
     const o = opts || {};
+    // JSON API (GET idempotent): retry transien 502/503/504/non-JSON/error
+    // jaringan supaya restart/blip upstream tidak langsung jadi "Gagal: HTTP 502"
+    // di browser. Retry hanya bila kegagalan cepat, total tetap di bawah
+    // timeout UI 30 detik. Stream/playlist tidak di-retry di sini.
+    if (o.json) {
+        const started = Date.now();
+        let lastStatus = 502;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) await new Promise((r) => setTimeout(r, attempt === 1 ? 400 : 900));
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), attempt === 0 ? 20000 : 8000);
+            try {
+                const headers = { "User-Agent": req.headers["user-agent"] || "Mozilla/5.0", Accept: req.headers.accept || "*/*" };
+                if (ZONA_API_TOKEN) headers["x-api-token"] = ZONA_API_TOKEN;
+                const up = await fetch(ZONA_UPSTREAM_API + upstreamPath, { headers, signal: ctrl.signal, redirect: "manual" });
+                const body = await up.json().catch(() => null);
+                if (body !== null && ![502, 503, 504].includes(up.status)) {
+                    const cc = up.headers.get("cache-control");
+                    if (cc) res.set("Cache-Control", cc);
+                    return res.status(up.status).json(sanitizeForBrowser(body));
+                }
+                lastStatus = body === null ? 502 : up.status;
+            } catch (e) {
+                lastStatus = 502;
+            } finally { clearTimeout(timer); }
+            if (Date.now() - started > 8000) break;
+        }
+        if (!res.headersSent) return res.status(lastStatus).json({ status: false, message: "API bermasalah, coba lagi" });
+        return;
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), o.timeoutMs || 60000);
     try {
@@ -530,7 +560,7 @@ async function proxyUpstream(req, res, upstreamPath, opts) {
         if (req.headers.range) headers.Range = req.headers.range;
         const up = await fetch(ZONA_UPSTREAM_API + upstreamPath, { headers, signal: ctrl.signal, redirect: "manual" });
         const ct = up.headers.get("content-type") || "";
-        if (o.json || ct.includes("application/json")) {
+        if (ct.includes("application/json")) {
             const body = await up.json().catch(() => null);
             if (body === null) return res.status(502).json({ status: false, message: "API bermasalah, coba lagi" });
             const cc = up.headers.get("cache-control");
@@ -596,9 +626,38 @@ if (UI_PROXY_ONLY) {
         if (!path || !path.startsWith("/hls?")) return res.status(404).json({ status: false, message: "Tidak ditemukan" });
         return proxyUpstream(req, res, path, { timeoutMs: 120000 });
     });
-    app.get("/img/:token", (req, res) => {
+    app.get("/img/:token", async (req, res) => {
         const path = opaqueDecode(req.params.token);
         if (!path || !path.startsWith("/img?")) return res.status(404).end();
+        if (!rateLimit(req, res, 900, 60000)) return;
+        let target = null;
+        try { target = new URL(path, "http://x").searchParams.get("u"); } catch (e) {}
+        if (target && /^https?:\/\//.test(target)) {
+            try {
+                const host = new URL(target).hostname;
+                if (!isPrivateHost(host)) {
+                    const r = await fetchChecked(target, {
+                        signal: AbortSignal.timeout(15000),
+                        headers: { "User-Agent": "Mozilla/5.0", "Referer": new URL(target).origin + "/" },
+                    });
+                    const ct = r.headers.get("content-type") || "";
+                    if (r.ok && /^image\//.test(ct)
+                        && !(parseInt(r.headers.get("content-length"), 10) > 5 * 1024 * 1024)) {
+                        const chunks = []; let total = 0; let tooBig = false;
+                        for await (const chunk of r.body) {
+                            total += chunk.length;
+                            if (total > 5 * 1024 * 1024) { tooBig = true; try { await r.body.cancel(); } catch (e) {} break; }
+                            chunks.push(chunk);
+                        }
+                        if (!tooBig && total > 0) {
+                            res.set("Content-Type", ct);
+                            res.set("Cache-Control", "public, max-age=86400");
+                            return res.send(Buffer.concat(chunks));
+                        }
+                    } else if (r.body) { try { await r.body.cancel(); } catch (e) {} }
+                }
+            } catch (e) { /* lanjut proxy upstream di bawah */ }
+        }
         return proxyUpstream(req, res, path, { timeoutMs: 30000 });
     });
     // Route API lokal (scraping dari IP VM) ditutup untuk publik; hanya
@@ -1975,100 +2034,55 @@ function segWarmAhead(list, idx, n) {
    Referer embed + UA Chrome penuh (tanpa itu upstream 401 / file penuh).
    Hasil disimpan per url|zr; /hls menyajikan dari cache sebelum fetch. */
 const RANGE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-/* Stream satu segmen byte-range sebagai potongan 256KB paralel
-   (maks 6 koneksi), ditulis berurutan lewat onChunk(buf,total) begitu
-   potongan itu utuh. Cara lama (4 chunk besar + tunggu header semua
-   chunk) membuat byte pertama menunggu chunk paling lambat: terukur
-   23 Des 2026 seg0 first-byte 59 dtk padahal segmen utuh mengalir
-   ~1,5 dtk sesudahnya. Potongan yang header-nya macet >6 dtk dibatalkan
-   dan dicoba ulang koneksi baru (maks 4x), bukan ditunggu 60 dtk. */
-async function fetchRangePiece(url, a, b, referer) {
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt++) {
-        const ctl = new AbortController();
-        let timer = setTimeout(() => ctl.abort(), 6000);
-        try {
-            const r = await fetchChecked(url, {
-                signal: ctl.signal,
-                headers: { "User-Agent": RANGE_UA, "Referer": referer || "https://bezplay.xyz/", "Range": "bytes=" + a + "-" + b },
-            });
-            clearTimeout(timer);
-            const cr = r.headers.get("content-range") || "";
-            if (r.status !== 206 || !cr.startsWith("bytes " + a + "-" + b + "/")) {
-                try { if (r.body) await r.body.cancel(); } catch (e) {}
-                throw new Error("range tidak dihormati upstream: " + r.status + " " + cr);
-            }
-            timer = setTimeout(() => ctl.abort(), 20000);
-            const buf = Buffer.from(await r.arrayBuffer());
-            clearTimeout(timer);
-            if (buf.length !== b - a + 1) throw new Error("chunk ukuran salah");
-            return { buf, total: parseInt(cr.split("/")[1], 10) || null };
-        } catch (e) { clearTimeout(timer); lastErr = e; }
-    }
-    throw lastErr || new Error("range piece gagal");
-}
-async function streamRangePieces(url, zr, referer, onChunk) {
+/* Fetch satu potongan byte-range sebagai 4 sub-range paralel: upstream
+   juicycodes membatasi throughput per koneksi (~66-90KB/s terukur),
+   segmen 1-1,5MB butuh 15-17 dtk satu koneksi. Mengembalikan
+   { chunks: [Promise<Buffer>...], total } atau null bila upstream
+   mengabaikan Range / gagal (pemanggil fallback fetch tunggal). */
+async function fetchRangeChunks(url, zr, referer) {
     const m = /^(\d+)-(\d+)$/.exec(zr || "");
     if (!m) return null;
     const start = parseInt(m[1], 10), end = parseInt(m[2], 10);
-    const PIECE = 256 * 1024, CONC = 6;
+    const len = end - start + 1;
+    const n = len >= 512 * 1024 ? 4 : 1;
+    const part = Math.ceil(len / n);
     const jobs = [];
-    // Potongan pertama 128KB: byte pertama sampai player lebih cepat.
-    for (let a = start; a <= end;) {
-        const size = jobs.length === 0 ? 128 * 1024 : PIECE;
-        jobs.push({ a, b: Math.min(end, a + size - 1) });
-        a += size;
+    for (let i = 0; i < n; i++) {
+        const a = start + i * part, b = Math.min(end, a + part - 1);
+        if (a > b) break;
+        jobs.push({ a, b });
     }
-    const pending = new Array(jobs.length);
-    let nextStart = 0, total = null, bytes = 0;
-    const startUpTo = (idx) => {
-        while (nextStart < jobs.length && nextStart <= idx + CONC - 1) {
-            const j = jobs[nextStart];
-            const p = fetchRangePiece(url, j.a, j.b, referer);
-            p.catch(() => {}); // penolakan ditangani saat giliran await di bawah
-            pending[nextStart++] = p;
+    const resps = await Promise.all(jobs.map(async ({ a, b }) => {
+        const r = await fetchChecked(url, {
+            signal: AbortSignal.timeout(60000),
+            headers: { "User-Agent": RANGE_UA, "Referer": referer || "https://bezplay.xyz/", "Range": "bytes=" + a + "-" + b },
+        });
+        const cr = r.headers.get("content-range") || "";
+        if (r.status !== 206 || !cr.startsWith("bytes " + a + "-" + b + "/")) {
+            try { if (r.body) await r.body.cancel(); } catch (e) {}
+            throw new Error("range tidak dihormati upstream: " + r.status + " " + cr);
         }
+        return { r, total: parseInt(cr.split("/")[1], 10) || null, want: b - a + 1 };
+    }));
+    return {
+        total: resps[0].total,
+        chunks: resps.map(({ r, want }) => r.arrayBuffer().then((ab) => {
+            const buf = Buffer.from(ab);
+            if (buf.length !== want) throw new Error("chunk ukuran salah");
+            return buf;
+        })),
     };
-    for (let i = 0; i < jobs.length; i++) {
-        startUpTo(i);
-        const piece = await pending[i];
-        if (piece.total) total = piece.total;
-        bytes += piece.buf.length;
-        await onChunk(piece.buf, total);
-    }
-    return { bytes, total };
-}
-/* Potongan segmen yang sedang di-fetch (prefetch warm / request player
-   pertama) diterbitkan di sini supaya request player berikutnya ikut
-   membaca potongan yang sama, bukan fetch ganda berebut upstream. */
-const segPartial = new Map(); // key -> { bufs, total, done, err, waiters }
-function segPartialStart(key) {
-    const entry = { bufs: [], total: null, done: false, err: null, waiters: [] };
-    segPartial.set(key, entry);
-    return entry;
-}
-function segPartialPush(entry, buf, total) {
-    entry.bufs.push(buf);
-    if (total) entry.total = total;
-    for (const wake of entry.waiters.splice(0)) wake();
-}
-function segPartialFinish(key, entry, err) {
-    entry.done = true;
-    entry.err = err || null;
-    for (const wake of entry.waiters.splice(0)) wake();
-    if (segPartial.get(key) === entry) segPartial.delete(key);
 }
 async function segPrefetchRange(url, zr, referer) {
     const key = url + "|" + zr;
     if (segCacheGet(key) || segInflight.has(key)) return;
     segInflight.add(key);
-    const entry = segPartialStart(key);
     try {
-        const got = await streamRangePieces(url, zr, referer, (buf, total) => segPartialPush(entry, buf, total));
-        if (!got) { segPartialFinish(key, entry, new Error("range kosong")); return; }
-        segCacheSet(key, Buffer.concat(entry.bufs), "video/mp2t", got.total);
-        segPartialFinish(key, entry, null);
-    } catch (e) { segPartialFinish(key, entry, e); /* prefetch gagal diam-diam; request asli fetch langsung */ }
+        const got = await fetchRangeChunks(url, zr, referer);
+        if (!got) return;
+        const buf = Buffer.concat(await Promise.all(got.chunks));
+        segCacheSet(key, buf, "video/mp2t", got.total);
+    } catch (e) { /* prefetch gagal diam-diam; request asli fetch langsung */ }
     finally { segInflight.delete(key); }
 }
 /* Warm berurutan, BUKAN paralel antar-segmen: 6 prefetch paralel terbukti
@@ -2078,6 +2092,12 @@ async function segWarmRanges(segList, ranges, referer, fromIdx, n) {
     if (!segList || !ranges) return;
     for (let i = fromIdx; i < Math.min(segList.length, fromIdx + n); i++) {
         if (segList[i] && ranges[i]) await segPrefetchRange(segList[i], ranges[i], referer);
+    }
+}
+function segWarmRanges(segList, ranges, referer, fromIdx, n) {
+    if (!segList || !ranges) return;
+    for (let i = fromIdx; i < Math.min(segList.length, fromIdx + n); i++) {
+        if (segList[i] && ranges[i]) segPrefetchRange(segList[i], ranges[i], referer);
     }
 }
 
@@ -2176,19 +2196,9 @@ function rewriteHlsPlaylist(txt, playlistUrl, shortId) {
    Range persis. Klik Putar sesudahnya: /play cache + playlist cache +
    seg0 dari memori, bukan resolve+playlist+segmen dingin berurutan
    (terukur total 26 dtk sebelum ini). Fire-and-forget. */
-const warmAdultInflight = new Map(); // fileUrl -> promise
-function warmAdultPlaylist(fileUrl, embedUrl) {
-    const running = warmAdultInflight.get(fileUrl);
-    if (running) return running;
-    const p = warmAdultPlaylistInner(fileUrl, embedUrl)
-        .finally(() => { if (warmAdultInflight.get(fileUrl) === p) warmAdultInflight.delete(fileUrl); });
-    warmAdultInflight.set(fileUrl, p);
-    return p;
-}
-async function warmAdultPlaylistInner(fileUrl, embedUrl) {
+async function warmAdultPlaylist(fileUrl, embedUrl) {
     try {
-        const hit = m3u8CacheGet(fileUrl);
-        if (hit) { if (hit.ranges) segWarmRanges(hit.segList, hit.ranges, embedUrl, 0, 4); return; }
+        if (m3u8CacheGet(fileUrl)) return;
         const r = await fetchChecked(fileUrl, {
             signal: AbortSignal.timeout(30000),
             headers: {
@@ -2216,7 +2226,7 @@ async function warmAdultPlaylistInner(fileUrl, embedUrl) {
     } catch (e) { /* warm gagal diam-diam; jalur normal tetap jalan */ }
 }
 
-const IMG_HOST_RE = /(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|(^|\.)lk21movie\.mom$|(^|\.)tompkinsworkforceny\.org$|(^|\.)nontonfilm21\.live$|(^|\.)exteriorcontractors\.org$|(^|\.)lk21film\.click$|^159\.223\.68\.21$/;
+const IMG_HOST_RE = /(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|(^|\.)lk21movie\.mom$|(^|\.)tompkinsworkforceny\.org$|(^|\.)nontonfilm21\.live$|(^|\.)layarkaca21\.shop$|(^|\.)nblh\.org$|^159\.223\.68\.21$/;
 const HLS_HOST_RE = /(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$|(^|\.)sssrr\.org$/;
 const hlsHostAllowed = (h) => HLS_HOST_RE.test(h) || dynamicHostAllowed(h);
 
@@ -2310,15 +2320,8 @@ app.get("/hls", async (req, res) => {
         : ((/(bezplay|barplay)\.xyz$|^amb[ae]r\./.test(h)) ? (sohib21RefererFor(u) || "https://bezplay.xyz/") : ((/owphbf24\.com$/.test(h)) ? "https://layarkaca21.city/" : (/seneng\.store$|^esse\./.test(h)) ? "https://sharer.link/" : (/s1q2105\.com$/.test(h) ? "https://vidara.to/" : (/stream121\.space$/.test(h) ? "https://gdriveplayer.to/" : (/watch\.asiastream\.cc$/.test(h) ? "https://watch.asiastream.cc/" : "https://playcdn.de/")))))));
     // m3u8 dari cache (playlist VOD statis, TTL 5 mnt) — hemat ~3-4 dtk
     // per playlist. Tetap panaskan 10 segmen pertama dari segList tersimpan.
-    // Playlist Dewasa URL-nya /stream/variant/<token> tanpa .m3u8:
-    // cek cache tanpa syarat ekstensi (cache hanya diisi playlist),
-    // dan tunggu warm yang sedang jalan daripada fetch playlist ganda.
-    if (u.includes(".m3u8") || isRangeSeg) {
-        let mhit = m3u8CacheGet(u);
-        if (!mhit && warmAdultInflight.has(u)) {
-            await Promise.race([warmAdultInflight.get(u), new Promise(ok => setTimeout(ok, 12000))]);
-            mhit = m3u8CacheGet(u);
-        }
+    if (u.includes(".m3u8")) {
+        const mhit = m3u8CacheGet(u);
         if (mhit) {
             if (mhit.ranges) segWarmRanges(mhit.segList, mhit.ranges, sohib21RefererFor(u), 0, 4);
             else if (mhit.segList && mhit.segList.length && !mhit.directSegs) segWarmAhead(mhit.segList, -1, 10);
@@ -2345,69 +2348,36 @@ app.get("/hls", async (req, res) => {
             res.set("X-Zona-Cache", "HIT-range");
             return res.send(cachedRange.buf);
         }
-        /* Warm segmen berikutnya JANGAN sebelum segmen ini selesai:
-           prefetch paralel berebut koneksi upstream dan memperlambat
-           segmen yang sedang ditunggu player (terukur first-byte 59 dtk). */
+        const ent1 = segIndex.get(u);
+        if (ent1 && ent1.ranges) segWarmRanges(ent1.list, ent1.ranges, ent1.referer || ref, ent1.idx + 1, 4);
     }
-    // Segmen byte-range cache-miss: stream potongan 256KB berurutan,
-    // header dikirim bersama potongan pertama. Gagal sebelum byte
-    // pertama -> fallback jalur fetch tunggal di bawah.
+    // Segmen byte-range cache-miss: fetch 4 sub-range paralel dan stream
+    // berurutan (chunk pertama ~250KB tiba jauh lebih cepat daripada
+    // segmen utuh satu koneksi). Gagal sebelum byte pertama -> fallback
+    // jalur fetch tunggal di bawah.
     if (zrQ && /^(\d+)-(\d+)$/.test(zrQ)) {
         try {
-            const zm = /^(\d+)-(\d+)$/.exec(zrQ);
-            const zStart = parseInt(zm[1], 10), zEnd = parseInt(zm[2], 10);
-            const bufs = [];
-            let sent = 0, total = null;
-            const writeBuf = async (buf, tot) => {
-                if (tot) total = tot;
-                if (!res.headersSent) {
-                    res.status(206);
-                    res.set("Content-Type", "video/mp2t");
-                    res.set("Content-Range", "bytes " + zrQ + "/" + (total || "*"));
-                    res.set("Content-Length", String(zEnd - zStart + 1));
-                    res.set("Accept-Ranges", "bytes");
-                    res.set("Cache-Control", "public, max-age=86400");
-                    res.set("X-Zona-Cache", "MISS-chunked");
+            const got = await fetchRangeChunks(u, zrQ, ref);
+            if (got) {
+                const zm = /^(\d+)-(\d+)$/.exec(zrQ);
+                res.status(206);
+                res.set("Content-Type", "video/mp2t");
+                res.set("Content-Range", "bytes " + zrQ + "/" + (got.total || "*"));
+                res.set("Content-Length", String(parseInt(zm[2], 10) - parseInt(zm[1], 10) + 1));
+                res.set("Accept-Ranges", "bytes");
+                res.set("Cache-Control", "public, max-age=86400");
+                res.set("X-Zona-Cache", "MISS-chunked");
+                const bufs = [];
+                for (const chunkP of got.chunks) {
+                    const buf = await chunkP;
+                    bufs.push(buf);
+                    if (!res.write(buf)) await new Promise(ok => res.once("drain", ok));
                 }
-                bufs.push(buf); sent += buf.length;
-                if (!res.write(buf)) await new Promise(ok => res.once("drain", ok));
-            };
-            const key = u + "|" + zrQ;
-            const partial = segPartial.get(key);
-            if (partial) {
-                // Ikut membaca potongan prefetch warm yang sedang jalan.
-                for (let i = 0;; i++) {
-                    while (i >= partial.bufs.length && !partial.done)
-                        await new Promise(ok => partial.waiters.push(ok));
-                    if (i >= partial.bufs.length) break;
-                    await writeBuf(partial.bufs[i], partial.total);
-                }
-                if (partial.err && sent < zEnd - zStart + 1) {
-                    if (!sent) throw partial.err;
-                    // Prefetch putus di tengah: lanjutkan sisa range sendiri.
-                    const rest = await streamRangePieces(u, (zStart + sent) + "-" + zEnd, ref, writeBuf);
-                    if (rest && rest.total) total = rest.total;
-                }
-            } else {
-                segInflight.add(key);
-                const entry = segPartialStart(key);
-                try {
-                    const got = await streamRangePieces(u, zrQ, ref, async (buf, tot) => {
-                        segPartialPush(entry, buf, tot);
-                        await writeBuf(buf, tot);
-                    });
-                    if (!got) throw new Error("range kosong");
-                    total = got.total;
-                    segPartialFinish(key, entry, null);
-                } catch (e) { segPartialFinish(key, entry, e); throw e; }
-                finally { segInflight.delete(key); }
+                res.end();
+                segCacheSet(u + "|" + zrQ, Buffer.concat(bufs), "video/mp2t", got.total);
+                hlsLog("seg-range-chunked", u, 206, bufs.reduce((a, b) => a + b.length, 0), null);
+                return;
             }
-            res.end();
-            segCacheSet(key, Buffer.concat(bufs), "video/mp2t", total);
-            hlsLog("seg-range-chunked", u, 206, sent, null);
-            const ent1 = segIndex.get(u);
-            if (ent1 && ent1.ranges) segWarmRanges(ent1.list, ent1.ranges, ent1.referer || ref, ent1.idx + 1, 4);
-            return;
         } catch (e) {
             if (res.headersSent) { try { res.end(); } catch (_) {} return; }
             /* lanjut fallback fetch tunggal */
