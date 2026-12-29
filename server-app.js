@@ -424,6 +424,193 @@ app.use((req, res, next) => {
 });
 const corsOrigins = (process.env.CORS_ORIGINS || "https://zone-cinema.xinquins.de5.net,https://nonton.xinquins.de5.net").split(",").map((x) => x.trim());
 app.use(cors({ origin: (origin, cb) => cb(null, !origin || corsOrigins.includes(origin)) }));
+
+/* ===== Proxy aman UI -> API Railway (30 Des 2026, perintah Bos) =====
+   Browser hanya bicara ke domain Zona sendiri (/api/*, /stream/*, /img/*).
+   Domain Railway + token hanya ada di server UI (VM/Altare) dan Railway.
+   Mode:
+   - UI_PROXY_ONLY=1 (VM/Altare): static UI + proxy; route API lokal ditutup.
+   - Tanpa UI_PROXY_ONLY (Railway): API; bila ZONA_API_TOKEN terisi, semua
+     route API wajib header x-api-token yang sama (server-ke-server).
+   URL stream/gambar ke browser dibuat opaque: path upstream dienkripsi
+   AES-256-GCM dengan kunci turunan token, jadi host sumber tidak terlihat
+   dan token tidak bisa dipalsukan/dibaca. */
+const crypto = require("crypto");
+const UI_PROXY_ONLY = process.env.UI_PROXY_ONLY === "1";
+const ZONA_UPSTREAM_API = (process.env.ZONA_UPSTREAM_API || "https://zona-api-production.up.railway.app").replace(/\/+$/, "");
+const ZONA_API_TOKEN = process.env.ZONA_API_TOKEN || "";
+const opaqueKey = ZONA_API_TOKEN
+    ? crypto.createHash("sha256").update("zona-opaque:" + ZONA_API_TOKEN).digest()
+    : null;
+function opaqueEncode(upstreamPath) {
+    if (!opaqueKey) return null;
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", opaqueKey, iv);
+    const enc = Buffer.concat([cipher.update(String(upstreamPath), "utf8"), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), enc]).toString("base64url");
+}
+function opaqueDecode(token) {
+    if (!opaqueKey || !/^[A-Za-z0-9_-]{20,4096}$/.test(String(token || ""))) return null;
+    try {
+        const buf = Buffer.from(String(token), "base64url");
+        const decipher = crypto.createDecipheriv("aes-256-gcm", opaqueKey, buf.subarray(0, 12));
+        decipher.setAuthTag(buf.subarray(12, 28));
+        const out = Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString("utf8");
+        // Hanya path upstream internal yang boleh: /hls?... atau /img?...
+        return /^\/(hls|img)\?/.test(out) ? out : null;
+    } catch (e) { return null; }
+}
+function tokenOk(req) {
+    if (!ZONA_API_TOKEN) return true;
+    const got = String(req.headers["x-api-token"] || "");
+    const a = Buffer.from(got), b = Buffer.from(ZONA_API_TOKEN);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+// Field yang tidak boleh sampai ke browser (URL/host sumber + nama provider).
+const STRIP_FIELDS = new Set(["direct", "provider", "filmUrl", "embedUrl", "hls_final", "stream_url", "referer"]);
+function sanitizeForBrowser(value, key) {
+    if (Array.isArray(value)) return value.map((v) => sanitizeForBrowser(v, key));
+    if (value && typeof value === "object") {
+        const out = {};
+        for (const [k, v] of Object.entries(value)) {
+            if (STRIP_FIELDS.has(k)) continue;
+            out[k] = sanitizeForBrowser(v, k);
+        }
+        return out;
+    }
+    if (typeof value === "string") {
+        // hls "/hls?u=..." -> opaque "/stream/<token>"
+        if (key === "hls" && value.startsWith("/hls?")) {
+            const t = opaqueEncode(value);
+            if (t) return "/stream/" + t;
+        }
+        // Poster/gambar absolut -> opaque "/img/<token>" (proxy /img upstream)
+        if (/^(image|images|poster|thumbnail|cover)$/.test(key || "") && /^https?:\/\//.test(value)) {
+            const t = opaqueEncode("/img?u=" + encodeURIComponent(value));
+            if (t) return "/img/" + t;
+        }
+        // Domain API upstream tidak boleh bocor di string mana pun.
+        if (value.includes("up.railway.app")) return value.replace(/https?:\/\/[A-Za-z0-9.-]*up\.railway\.app/g, "");
+    }
+    return value;
+}
+// Di mode API (Railway): buang field sumber dari SEMUA respons JSON.
+if (!UI_PROXY_ONLY) {
+    app.use((req, res, next) => {
+        const json = res.json.bind(res);
+        res.json = (body) => json(sanitizeForBrowser(body));
+        next();
+    });
+    // Token wajib untuk route API bila token terpasang. Static UI di Railway
+    // juga ditutup (UI resmi hanya dari VM/Altare) supaya tidak ada salinan
+    // HTML publik di domain Railway.
+    app.use((req, res, next) => {
+        if (req.path === "/healthz") return res.json({ status: true });
+        if (!ZONA_API_TOKEN) return next();
+        if (tokenOk(req)) return next();
+        return res.status(401).json({ status: false, message: "Tidak diizinkan" });
+    });
+}
+const API_PROXY_ALLOW = [
+    /^\/search$/, /^\/movies\/(latest|genres|years|countries)$/,
+    /^\/movies\/(genre|year|country|adult)\/[A-Za-z0-9_-]+$/,
+    /^\/movies\/[A-Za-z0-9_-]+\/(play|stream)$/,
+    /^\/series\/(maraton-drakor|genres|countries|years|latest|featured|updated)$/,
+    /^\/series\/(genre|year|country)\/[A-Za-z0-9_-]+$/,
+    /^\/series\/nontondrama\/[A-Za-z0-9_-]+\/(stream)?$/,
+    /^\/series\/[A-Za-z0-9_-]+\/(stream)?$/,
+];
+async function proxyUpstream(req, res, upstreamPath, opts) {
+    const o = opts || {};
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), o.timeoutMs || 60000);
+    try {
+        const headers = { "User-Agent": req.headers["user-agent"] || "Mozilla/5.0", Accept: req.headers.accept || "*/*" };
+        if (ZONA_API_TOKEN) headers["x-api-token"] = ZONA_API_TOKEN;
+        if (req.headers.range) headers.Range = req.headers.range;
+        const up = await fetch(ZONA_UPSTREAM_API + upstreamPath, { headers, signal: ctrl.signal, redirect: "manual" });
+        const ct = up.headers.get("content-type") || "";
+        if (o.json || ct.includes("application/json")) {
+            const body = await up.json().catch(() => null);
+            if (body === null) return res.status(502).json({ status: false, message: "API bermasalah, coba lagi" });
+            const cc = up.headers.get("cache-control");
+            if (cc) res.set("Cache-Control", cc);
+            return res.status(up.status).json(sanitizeForBrowser(body));
+        }
+        // Playlist HLS: tulis ulang semua URI jadi opaque /stream/<token>.
+        if (ct.includes("mpegurl") || upstreamPath.startsWith("/hls")) {
+            const buf = Buffer.from(await up.arrayBuffer());
+            const text = buf.toString("utf8");
+            if (text.startsWith("#EXTM3U")) {
+                const rewritten = text.split("\n").map((line) => {
+                    const t = line.trim();
+                    if (!t) return line;
+                    const toOpaque = (u) => {
+                        let path = null;
+                        if (u.startsWith("/hls?")) path = u;
+                        else if (/^https?:\/\//.test(u)) path = "/hls?u=" + encodeURIComponent(u);
+                        const tok = path && opaqueEncode(path);
+                        return tok ? "/stream/" + tok : u;
+                    };
+                    if (t.startsWith("#")) return line.replace(/URI="([^"]+)"/g, (_, u) => 'URI="' + toOpaque(u) + '"');
+                    return toOpaque(t);
+                }).join("\n");
+                res.status(up.status).set("Content-Type", "application/vnd.apple.mpegurl").set("Cache-Control", "no-store");
+                return res.send(rewritten);
+            }
+            // Bukan playlist (segmen/mp4): teruskan apa adanya.
+            res.status(up.status);
+            for (const h of ["content-type", "content-length", "content-range", "accept-ranges", "cache-control"]) {
+                const v = up.headers.get(h); if (v) res.set(h, v);
+            }
+            return res.send(buf);
+        }
+        res.status(up.status);
+        for (const h of ["content-type", "content-length", "content-range", "accept-ranges", "cache-control"]) {
+            const v = up.headers.get(h); if (v) res.set(h, v);
+        }
+        if (!up.body) return res.end();
+        const reader = up.body.getReader();
+        req.on("close", () => { try { reader.cancel(); } catch (e) {} });
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!res.write(Buffer.from(value))) await new Promise((r) => res.once("drain", r));
+        }
+        return res.end();
+    } catch (e) {
+        if (!res.headersSent) return res.status(502).json({ status: false, message: "API bermasalah, coba lagi" });
+        try { res.end(); } catch (_) {}
+    } finally { clearTimeout(timer); }
+}
+if (UI_PROXY_ONLY) {
+    app.use("/api", (req, res) => {
+        if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).json({ status: false, message: "Tidak diizinkan" });
+        const path = req.path; // tanpa prefix /api
+        if (!API_PROXY_ALLOW.some((re) => re.test(path))) return res.status(404).json({ status: false, message: "Tidak ditemukan" });
+        const qs = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+        return proxyUpstream(req, res, path + qs, { json: true, timeoutMs: 70000 });
+    });
+    app.get("/stream/:token", (req, res) => {
+        const path = opaqueDecode(req.params.token);
+        if (!path || !path.startsWith("/hls?")) return res.status(404).json({ status: false, message: "Tidak ditemukan" });
+        return proxyUpstream(req, res, path, { timeoutMs: 120000 });
+    });
+    app.get("/img/:token", (req, res) => {
+        const path = opaqueDecode(req.params.token);
+        if (!path || !path.startsWith("/img?")) return res.status(404).end();
+        return proxyUpstream(req, res, path, { timeoutMs: 30000 });
+    });
+    // Route API lokal (scraping dari IP VM) ditutup untuk publik; hanya
+    // static UI + proxy di atas yang hidup di VM/Altare.
+    app.use((req, res, next) => {
+        if (/^\/(movies|series|search|hls|img)(\/|$|\?)/.test(req.path) || req.path === "/api") {
+            return res.status(404).json({ status: false, message: "Tidak ditemukan" });
+        }
+        next();
+    });
+}
+
 /* Cache HTTP katalog publik (23 Des 2026): browser/CDN memakai ulang listing
    5 menit + stale-while-revalidate. Hanya JSON 200 katalog umum. */
 const CATALOG_CACHE_RE = /^\/(movies\/(latest|genres|years|countries|genre\/[^/]+|year\/[^/]+|country\/[^/]+)|series\/(maraton-drakor|genres|genre\/[^/]+|countries|country\/[^/]+|years|year\/[^/]+)|search)$/;
