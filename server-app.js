@@ -2814,6 +2814,7 @@ const COUNTRIES_CANON = [
 ].map(([name, href]) => ({ name, href }));
 const __aggStates = new Map();
 const __aggChains = new Map();
+const __aggInflight = new Map();
 async function aggPage(key, fetchPage, page, opts) {
     const o = opts || {};
     const batch = o.batch || 1;
@@ -2863,9 +2864,15 @@ async function aggPage(key, fetchPage, page, opts) {
         const total_pages = st.exhausted ? Math.max(1, proven) : Math.max(page, proven);
         return { results, total_pages };
     };
+    // Request halaman sama yang bersamaan (user + prewarm) berbagi satu
+    // scan, bukan antre dua kali (terukur timeout 45 dtk saat prewarm).
+    const ikey = key + "|" + page;
+    if (__aggInflight.has(ikey)) return __aggInflight.get(ikey);
     const prev = __aggChains.get(key) || Promise.resolve();
     const job = prev.then(run, run);
     __aggChains.set(key, job.catch(() => {}));
+    __aggInflight.set(ikey, job);
+    job.then(() => __aggInflight.delete(ikey), () => __aggInflight.delete(ikey));
     return job;
 }
 async function aggOut(key, fetchPage, page, opts) {
@@ -3041,7 +3048,7 @@ app.get("/movies/country/:country", async (req, res) => {
         const out = await aggOut("movies-country:" + country, async (pp) => {
             const r = await getMovieByCountry(country, pp);
             return { items: await dropAdult(r.movies), total_pages: r.total_pages };
-        }, page, { batch: 2, maxScan: 16, budgetMs: 24000 });
+        }, page, { batch: 1, maxScan: 10, budgetMs: 28000 });
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3134,7 +3141,7 @@ app.get("/series/genre/:genre", async (req, res) => {
                 return { items, total_pages: g.total_pages };
             }
             return { items, total_pages: r.total_pages };
-        }, page, { batch: 1, maxScan: 8, budgetMs: 24000 });
+        }, page, { batch: 1, maxScan: 8, budgetMs: 28000 });
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3432,17 +3439,22 @@ if (!UI_PROXY_ONLY) {
         () => aggOut("series-featured", (pp) => seriesPoolPage(pp, true), 1, { batch: 1, maxScan: 6 }),
         () => aggOut("series-updated", (pp) => seriesPoolPage(pp, false), 1, { batch: 1, maxScan: 6 }),
         () => aggOut("nd-maraton", async (pp) => { const r = await getNontondramaListing(pp); return { items: await dropAdult(r.series), total_pages: r.total_pages }; }, 1, { batch: 2, maxScan: 8 }),
-        ...COUNTRIES_CANON.map((c) => () => aggOut("movies-country:" + c.href, async (pp) => {
-            const r = await getMovieByCountry(c.href, pp);
-            return { items: await dropAdult(r.movies), total_pages: r.total_pages };
-        }, 1, { batch: 2, maxScan: 16, budgetMs: 24000 })),
+        ...COUNTRIES_CANON.map((c) => async () => {
+            for (let i = 0; i < 4; i++) {
+                const out = await aggOut("movies-country:" + c.href, async (pp) => {
+                    const r = await getMovieByCountry(c.href, pp);
+                    return { items: await dropAdult(r.movies), total_pages: r.total_pages };
+                }, 1, { batch: 1, maxScan: 10, budgetMs: 28000 });
+                if (out.results.length >= 50) break;
+            }
+        }),
     ];
     let prewarming = false;
     const runPrewarm = async () => {
         if (prewarming) return; prewarming = true;
         const jobs = prewarmJobs(); let idx = 0;
-        const worker = async () => { while (idx < jobs.length) { const j = jobs[idx++]; try { await j(); } catch (e) {} } };
-        try { await Promise.all([worker(), worker()]); } finally { prewarming = false; }
+        const worker = async () => { while (idx < jobs.length) { const j = jobs[idx++]; try { await j(); } catch (e) {} await new Promise((r) => setTimeout(r, 3000)); } };
+        try { await worker(); } finally { prewarming = false; }
     };
     setTimeout(runPrewarm, 5000).unref();
     setInterval(runPrewarm, 25 * 60 * 1000).unref();
