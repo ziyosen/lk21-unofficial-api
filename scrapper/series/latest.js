@@ -1,14 +1,19 @@
 const { fetchSeriesPage } = require("./fallback");
 require("dotenv").config();
 
-/* Listing series terbaru — sumber lk21asia.com (tema GMR).
-   Halaman indeks series: /tv/ (bukan /tv/latest/ — upstream itu 404).
-   Hasil difilter series saja (is_series dari parser GMR). */
+/* Listing series terbaru — sumber lk21asia (tema GMR, domain pindah
+   ke lk21asiabaru.com). Indeks series: /tv/page/N (12 kartu/halaman,
+   terverifikasi 30 Des 2026); /latest-series/page/N kini 404 di semua
+   base GMR, jadi dipakai sebagai fallback saja. */
 async function latestSeries(page = 1) {
     try {
-        // tv12/tv13/nontondrama (17 Des 2026): /latest-series/page/N
-        // (/tv/ = dump agregator 216+ judul, total_pages terbaca 1).
-        const fetchPage = async (p) => fetchSeriesPage((base) => `${base}latest-series/page/${Math.max(1, p)}`);
+        const fetchPage = async (p) => {
+            try {
+                return await fetchSeriesPage((base) => `${base}tv/page/${Math.max(1, p)}`);
+            } catch (e) {
+                return fetchSeriesPage((base) => `${base}latest-series/page/${Math.max(1, p)}`);
+            }
+        };
         let { total_pages, movies } = await fetchPage(page);
         const series = movies.filter((x) => x.is_series);
         let p = page;
@@ -20,7 +25,7 @@ async function latestSeries(page = 1) {
                 if (!series.find((s) => s.slug === it.slug)) series.push(it);
             }
         }
-        return { total_pages, series };
+        return { total_pages, series: series.length ? series : movies };
     } catch (err) {
         console.log("error: ", err.message);
         throw err;
