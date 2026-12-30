@@ -2,6 +2,26 @@ const { fetchListings, fetchListingsMulti } = require("../bases");
 const { wpBases, wpByYear, mergeWpMovies, dropIdlixOnly, nonIdlixTitleKeys } = require("./wpsource");
 require("dotenv").config()
 
+/* Kemurnian tahun (30 Des 2026, Bos: 2026 khusus 2026 jangan campur):
+   gabungan base/pola/WP memasukkan film tahun lain (audit 2026: 76/244
+   bukan 2026). Tahun film diambil dari field year, atau slug/title
+   bila year kosong; hanya yang persis tahun terpilih yang tampil. */
+function murniTahun(movies, yearsid) {
+    const y = String(yearsid);
+    return (movies || []).filter((m) => {
+        if (!m) return false;
+        let th = String(m.year || "").trim();
+        if (!/^\d{4}$/.test(th)) {
+            const sm = /-(\d{4})(?:-\d+)?$/.exec(m.slug || "");
+            const tm = /\((\d{4})\)\s*$/.exec(m.title || "");
+            th = (sm && sm[1]) || (tm && tm[1]) || "";
+        }
+        if (th !== y) return false;
+        m.year = y;
+        return true;
+    });
+}
+
 async function getMovieByYears(yearsid, page = 1) {
     try{
         // Sumber WP: filter tahun TERBIT post (perkiraan, lihat wpsource.js).
@@ -28,13 +48,13 @@ async function getMovieByYears(yearsid, page = 1) {
             ]);
         } catch (e) {
             const wpMovies = await wpPromise;
-            if (wpMovies.length) return { total_pages: 1, movies: wpMovies };
+            if (wpMovies.length) return { total_pages: 1, movies: murniTahun(wpMovies, yearsid) };
             throw e;
         }
         const wpMovies = await wpPromise;
         return {
             total_pages: baseRes.total_pages,
-            movies: dropIdlixOnly(mergeWpMovies(baseRes.movies, wpMovies), nonIdlixTitleKeys(baseRes.movies, wpMovies))
+            movies: murniTahun(dropIdlixOnly(mergeWpMovies(baseRes.movies, wpMovies), nonIdlixTitleKeys(baseRes.movies, wpMovies)), yearsid)
         };
 
     } catch(err){

@@ -113,12 +113,27 @@ async function getMovieByCountry(countryid, page = 1) {
                 (base) => p > 1 ? `${base}populer/type/movie/country/${countryid}/page/${p}` : `${base}populer/type/movie/country/${countryid}`,
             ]);
             const bersih = await filterNegaraUtama(movies, countryid);
-            const val = { total_pages, movies: bersih };
+            /* Pagination konkret (30 Des 2026, Bos: Swedia tertulis 8
+               halaman, pencet 8 gagal 500): total_pages sumber adalah
+               nilai terbesar semua base/pola dan halaman ujung bisa
+               kosong sesudah filter negara utama (Swedia terukur isi
+               s.d. hal.11, hal.12-14 kosong, hal.15 500). Halaman >1
+               yang kosong berarti total sebenarnya di bawahnya:
+               laporkan total = halaman-1, jangan iklankan halaman
+               yang tidak ada isinya. */
+            const total = (!bersih.length && p > 1)
+                ? Math.min(total_pages || p - 1, p - 1)
+                : total_pages;
+            const val = { total_pages: total, movies: bersih };
             // Hasil kosong bisa karena detail gagal sesaat; jangan
             // dikunci di cache, biar request berikut mencoba lagi.
             if (bersih.length) listingCache.set(key, { ts: Date.now(), val });
             return val;
         } catch (err) {
+            /* Halaman ujung yang semua base-nya gagal/0 hasil bukan
+               error 500 untuk pengguna: itu halaman lewat batas.
+               Kembalikan kosong + total halaman-1 (Swedia hal.15). */
+            if (p > 1) return { total_pages: p - 1, movies: [] };
             console.log("error: ", err.message);
             throw err;
         } finally {
