@@ -27,8 +27,8 @@ async function jget(u){
   const play=isPlayPath(u);
   if(!play){
     const hit=jgetCache.get(u);
-    if(hit&&Date.now()-hit.ts<300000)return hit.val;
     if(hit&&hit.promise)return hit.promise;
+    if(hit&&hit.val!==undefined&&Date.now()-hit.ts<300000)return hit.val;
   }
   const job=(async()=>{
     const c=new AbortController();const t=setTimeout(()=>c.abort(),30000);
@@ -159,7 +159,7 @@ function buildRows(firstData){
     </div>`).join('');
   ROWS.forEach(async (r,i)=>{
     try{
-      const d=(i===0&&firstData)?firstData:((r.base==='/series/featured'||r.base==='/series/updated')?await jget50(r.base,1):await jget(r.base+'?page=1'));
+      const d=(i===0&&firstData)?firstData:await jget(r.base+'?page=1');
       const el=document.getElementById('row-'+i);
       if(el) el.innerHTML=(d.results||[]).slice(0,50).map((m,j)=>card(m,r.rank?j+1:0)).join('');
     }catch(e){
@@ -236,9 +236,8 @@ async function goCat(url,title,page){
   window.scrollTo({top:0});
   v.innerHTML=`<div class="pagehead"><h1>${esc(title)}</h1><p>Memuat...</p></div><div class="grid">${Array.from({length:12}).map(()=>'<div class="sk" style="aspect-ratio:2/3"></div>').join('')}</div>`;
   try{
-    const agg=(url==='/series/featured'||url==='/series/updated');
-    const d=agg?await jget50(url,(curState.page-1)*5+1):await jget(url+`${url.includes('?')?'&':'?'}page=${curState.page}`);
-    catCache={key:url+'|'+curState.page,results:d.results||[],total:agg?Math.max(1,Math.ceil((d.total_pages||1)/5)):(d.total_pages||1)};
+    const d=await jget(url+`${url.includes('?')?'&':'?'}page=${curState.page}`);
+    catCache={key:url+'|'+curState.page,results:d.results||[],total:d.total_pages||1};
     v.innerHTML=`<div class="pagehead"><h1>${esc(title)}</h1><p>${catCache.total>1?`Halaman ${curState.page} dari ${catCache.total}`:'Katalog'} · ${catCache.results.length} judul</p></div>
       <div class="grid" id="catGrid"></div><div id="subPager"></div>
       ${pagerHTML(curState.page,catCache.total)}`;
@@ -332,8 +331,8 @@ document.getElementById('q').addEventListener('input',e=>{
     el.innerHTML=`<div class="pagehead" style="padding-top:112px"><h1>Hasil: "${esc(v)}"</h1><p>Mencari...</p></div><div class="grid">${Array.from({length:8}).map(()=>'<div class="sk" style="aspect-ratio:2/3"></div>').join('')}</div>`;
     jget(`/search?s=${encodeURIComponent(v)}&page=1`).then(d=>{
       const r=d.results||[];
-      el.innerHTML=`<div class="pagehead"><h1>Hasil: "${esc(v)}"</h1><p>${r.length} judul ditemukan${r.length>48?' · menampilkan 48 pertama, persempit kata kunci untuk hasil lain':''}</p></div>
-        <div class="grid">${r.length?r.slice(0,48).map(m=>card(m)).join(''):''}</div>${r.length?'':'<div class="empty">Tidak ada hasil</div>'}`;
+      el.innerHTML=`<div class="pagehead"><h1>Hasil: "${esc(v)}"</h1><p>${r.length} judul ditemukan${r.length>50?' · menampilkan 50 pertama, persempit kata kunci untuk hasil lain':''}</p></div>
+        <div class="grid">${r.length?r.slice(0,50).map(m=>card(m)).join(''):''}</div>${r.length?'':'<div class="empty">Tidak ada hasil</div>'}`;
     }).catch(err=>{el.innerHTML=`<div class="pagehead"><h1>Hasil: "${esc(v)}"</h1><p>Gagal: ${esc(err.message)}</p></div>`});
   },520);
 });
@@ -391,7 +390,7 @@ function cleanSlugTitle(slug){
   s=s.replace(/-(\d{4})$/,' ($1)').replace(/-/g,' ').replace(/\s+/g,' ').trim();
   return s.replace(/\b[a-z]/g,function(c){return c.toUpperCase();});
 }
-async function openDetail(slug, listTitleEnc){
+async function openDetail(slug, listTitleEnc, _opts){
   warmPlay(slug);
   const mo=document.getElementById('modal'), sh=document.getElementById('sheet');
   mo.classList.add('on');document.body.classList.add('noscroll');
@@ -402,7 +401,30 @@ async function openDetail(slug, listTitleEnc){
     // /series/:slug/ independen — dulu berurutan (~26 dtk dingin), kini jalan
     // bersamaan (~13 dtk dingin = max, bukan jumlah). Urutan merge tetap sama:
     // stream dulu (termasuk guard redirect), lalu field series ditimpa.
-    const [sj, rj] = await Promise.allSettled([jget(`/movies/${slug}/stream`), jget(`/series/${slug}/`)]);
+    const streamP=_opts&&_opts.sj?Promise.resolve(_opts.sj):jget(`/movies/${slug}/stream`);
+    const seriesP=_opts&&_opts.rj?Promise.resolve(_opts.rj):jget(`/series/${slug}/`);
+    const settle=(pr)=>pr.then(v=>({status:'fulfilled',value:v}),e=>({status:'rejected',reason:e}));
+    // Render begitu salah satu jalur memberi isi; jalur lawan yang 404
+    // lambat (terukur stream 18 dtk untuk series) tidak ditunggu penuh.
+    // Batas tunggu lawan 2,5 dtk; bila series datang belakangan dengan
+    // episode, detail dirender ulang sekali memakai hasil stream lama.
+    const [sj, rj] = await Promise.all([
+      Promise.race([settle(streamP), new Promise(r=>setTimeout(()=>r({status:'pending'}),6000))]),
+      Promise.race([settle(seriesP), new Promise(r=>setTimeout(()=>r({status:'pending'}),2500))]),
+    ]);
+    if(rj.status==='pending'&&!(_opts&&_opts.rj)){
+      seriesP.then(v=>{
+        const eps=v&&v.result&&v.result.episodes;
+        if(eps&&eps.length&&document.getElementById('modal').classList.contains('on')
+           &&window.__curDetail&&window.__curDetail.slug===slug&&!window.__curDetail.isSeries){
+          openDetail(slug,listTitleEnc,{sj:sj.status==='fulfilled'?sj.value:undefined,rj:v});
+        }
+      }).catch(()=>{});
+    }
+    if(sj.status==='pending'&&rj.status!=='fulfilled'){
+      const sj2=await settle(streamP);
+      if(sj2.status==='fulfilled') sj.value=sj2.value, sj.status='fulfilled';
+    }
     try{ if(sj.status==='fulfilled'){ m=sj.value.result||{}; } }catch(e){}
     // Guard: episode yang halaman sumbernya = halaman redirect (iklan nontondrama) → buang metadata-nya
     if(m && (m.redirect_page || /dialihkan ke/i.test(String(m.title||'')+String(m.synopsis||'')))){
@@ -432,7 +454,7 @@ async function openDetail(slug, listTitleEnc){
     if(_lt) _lt=_lt.replace(/^Permalink\s+(to|ke):\s*/i,'').trim();
     let _raw=(m.title && m.title!==slug) ? m.title : (_lt && _lt!==slug ? _lt : cleanSlugTitle(slug));
     const displayTitle = String(_raw||slug).replace(/\s*\(\d{4}\)\s*$/,'');
-    window.__curDetail = {slug, playSlug, title:displayTitle, year:m.year||''};
+    window.__curDetail = {slug, playSlug, title:displayTitle, year:m.year||'', isSeries};
     const ratingNum = parseFloat(m.rating)||0;
     const starsFull = Math.round(ratingNum);
     const userRate = parseInt(localStorage.getItem('cz-rate-'+slug)||'0');
