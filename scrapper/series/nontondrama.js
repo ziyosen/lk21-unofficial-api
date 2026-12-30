@@ -61,11 +61,11 @@ async function getNontondramaListing(page = 1) {
     const urlFor = (base, path) => page > 1
         ? `${base}${path}/page/${page}/`
         : `${base}${path}`;
+    // Maraton drakor HANYA tv1.nontondrama.vip (31 Des 2026, desain Bos);
+    // tv13/tv12 tidak lagi ikut listing maraton (tetap dipakai film/series).
     const sumber = [
-        { nama: "tv13", url: urlFor(TV13_BASE, MARATON_PATH) },
         { nama: "nontondrama", url: urlFor(NTD_BASE, ASIAN_PATH) },
     ];
-    if (TV12_BASE) sumber.push({ nama: "tv12", url: urlFor(TV12_BASE, MARATON_PATH) });
     const settled = await Promise.allSettled(sumber.map(async (s) => {
         const resp = await ambil(s.url);
         const $ = cheerio.load(resp.data);

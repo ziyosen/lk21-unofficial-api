@@ -13,7 +13,7 @@ function movieBases() {
     // terbaru, pola filter /populer/type/movie/country/<slug>. Default
     // langsung aktif; LK21_BASE_TV14 bisa override (mis. domain pindah).
     const tv14 = process.env.LK21_BASE_TV14 || "https://tv14.lk21official.cc/";
-    const bases = [process.env.LK21_BASE_MOVIE, process.env.LK21_BASE_MOVIE_2, process.env.LK21_BASE_MOVIE_3, process.env.LK21_BASE_MOVIE_4, process.env.LK21_BASE_MOVIE_5, process.env.LK21_BASE_MOVIE_6, process.env.LK21_BASE_MOVIE_7, process.env.LK21_BASE_TV12, process.env.LK21_BASE_NONTONDRAMA, tv14].filter(Boolean);
+    const bases = [process.env.LK21_BASE_MOVIE, process.env.LK21_BASE_MOVIE_2, process.env.LK21_BASE_MOVIE_3, process.env.LK21_BASE_MOVIE_4, process.env.LK21_BASE_MOVIE_5, process.env.LK21_BASE_MOVIE_6, process.env.LK21_BASE_MOVIE_7, tv14].filter(Boolean);
     return [...new Set(bases.map((b) => (b.endsWith("/") ? b : b + "/")))];
 }
 
@@ -90,15 +90,23 @@ async function fetchListingsMulti(urlFns) {
     return { total_pages, movies };
 }
 
-/* Detail film: coba base 1, kalau gagal (404/500) coba base 2.
-   Mengembalikan { base, data }. */
+/* Detail film: semua base PARALEL, yang pertama sukses dipakai
+   (31 Des 2026, Bos: lambat muter film — dulu berurutan, base pertama
+   yang lambat/403 menahan detail+play belasan detik sebelum base
+   berikutnya dicoba). Halaman redirect/kosong tidak dihitung sukses. */
 async function fetchDetail(slug) {
+    const bases = movieBases();
     let lastErr = null;
-    for (const base of movieBases()) {
-        try {
-            const resp = await ambil(base + slug);
-            return { base, data: resp.data };
-        } catch (e) { lastErr = e; }
+    const jobs = bases.map(async (base) => {
+        const resp = await ambil(base + slug);
+        const data = resp && resp.data;
+        if (!data || String(data).length < 500) throw new Error("Detail kosong dari " + base);
+        return { base, data };
+    });
+    try {
+        return await Promise.any(jobs);
+    } catch (e) {
+        lastErr = (e && e.errors && e.errors[e.errors.length - 1]) || e;
     }
     throw lastErr || new Error("Detail film tidak ditemukan di semua base");
 }

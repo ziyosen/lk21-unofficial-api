@@ -1,3 +1,30 @@
+/* Desain sumber (31 Des 2026, perintah Bos): film + series update HANYA
+   lk21official (tv1.lk21official.dev + tv13 + tv14 .cc), maraton drakor
+   HANYA tv1.nontondrama.vip, genre bebas dari domain itu, Dewasa 18+
+   tetap lk21movie.mom/tompkinsworkforceny.org/nontonfilm21.live
+   (adult.js tidak disentuh). Mirror lama (lk21asia/layarkaca21/idlix/
+   zonafilm/film21/indoxxidlix) dimatikan di sini supaya env Railway/VM
+   lama tidak menghidupkannya lagi: gabungan 9 base itulah yang membuat
+   isi halaman tidak sesuai total pagination (isi 221, total 1913;
+   tahun 1974 halaman 8 dari 7). dotenv tidak menimpa process.env yang
+   sudah terisi, jadi kunci ini menang di Railway maupun VM. */
+process.env.LK21_BASE_MOVIE = "https://tv1.lk21official.dev/";
+process.env.LK21_BASE_MOVIE_2 = "https://tv13.lk21official.cc/";
+process.env.LK21_BASE_MOVIE_3 = "https://tv14.lk21official.cc/";
+delete process.env.LK21_BASE_MOVIE_4;
+delete process.env.LK21_BASE_MOVIE_5;
+delete process.env.LK21_BASE_MOVIE_6;
+delete process.env.LK21_BASE_MOVIE_7;
+delete process.env.LK21_BASE_TV12;
+process.env.LK21_BASE_TV13 = "https://tv13.lk21official.cc/";
+process.env.LK21_BASE_TV14 = "https://tv14.lk21official.cc/";
+process.env.LK21_BASE_NONTONDRAMA = "https://tv1.nontondrama.vip/";
+process.env.LK21_BASE_MOVIELINKS_2 = "https://tv13.lk21official.cc/";
+process.env.LK21_BASE_MOVIELINKS_3 = "https://tv14.lk21official.cc/";
+process.env.LK21_BASE_SERIES = "https://tv13.lk21official.cc/";
+process.env.LK21_BASE_SERIES_2 = "https://tv14.lk21official.cc/";
+process.env.LK21_BASE_SERIES_3 = "https://tv1.lk21official.dev/";
+delete process.env.LK21_BASE_SERIES_4;
 const express = require("express");
 const cheerio = require("cheerio");
 const { ambil } = require("./scrapper/fetcher");
@@ -2249,7 +2276,7 @@ async function warmAdultPlaylist(fileUrl, embedUrl) {
     } catch (e) { /* warm gagal diam-diam; jalur normal tetap jalan */ }
 }
 
-const IMG_HOST_RE = /(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|(^|\.)lk21movie\.mom$|(^|\.)tompkinsworkforceny\.org$|(^|\.)nontonfilm21\.live$|(^|\.)layarkaca21\.shop$|(^|\.)nblh\.org$|^159\.223\.68\.21$/;
+const IMG_HOST_RE = /(^|\.)lk21asia\.com$|(^|\.)layarkaca21\.city$|(^|\.)idlix\.bar$|(^|\.)film21idlix\.biz$|(^|\.)idlixfilm\.bar$|(^|\.)lk21-layarkaca21\.fit$|(^|\.)lk21-layarkaca21\.live$|(^|\.)lk21official\.cloud$|(^|\.)lk21official\.cc$|(^|\.)lk21official\.dev$|(^|\.)nontondrama\.vip$|(^|\.)zonafilm\.shop$|(^|\.)onty\.website$|(^|\.)img\.onty\.website$|(^|\.)poster\.assetsy\.de$|(^|\.)rts\.gdn$|(^|\.)lk21-layarkaca21\.online$|(^|\.)lk21asiabaru\.com$|(^|\.)idlix\.me$|(^|\.)indoxxidlix\.site$|(^|\.)indoxxidlix\.com$|(^|\.)image\.tmdb\.org$|(^|\.)lk21movie\.mom$|(^|\.)tompkinsworkforceny\.org$|(^|\.)nontonfilm21\.live$|(^|\.)layarkaca21\.shop$|(^|\.)nblh\.org$|^159\.223\.68\.21$/;
 const HLS_HOST_RE = /(^|\.)playcdn\.de$|(^|\.)videonode\.de$|(^|\.)seneng\.store$|(^|\.)s1q2105\.com$|^esse\.[a-z0-9-]+\.[a-z]+$|^[a-z]+\.[a-z]+\.xyz$|(^|\.)stream121\.space$|(^|\.)stream\d+\.online$|(^|\.)gdriveplayer\.to$|(^|\.)owphbf24\.com$|(^|\.)streamix\.so$|(^|\.)icefile\.web\.id$|(^|\.)watch\.asiastream\.cc$|(^|\.)r2\.cdnvidcuy\.xyz$|(^|\.)sssrr\.org$/;
 const hlsHostAllowed = (h) => HLS_HOST_RE.test(h) || dynamicHostAllowed(h);
 
@@ -3508,6 +3535,23 @@ if (!UI_PROXY_ONLY) {
                 async () => {
                     const first = await loadLatest(1);
                     if (first && first.total_pages > 1) await loadLatest(first.total_pages);
+                },
+                // Panaskan play 12 judul teratas Film Terbaru (31 Des 2026,
+                // Bos: lambat muter film): resolve dingin dibayar di
+                // background, klik Putar pengunjung kena play-cache 120 mnt.
+                // Berurutan + jeda, hanya yang belum hangat, gagal diam.
+                async () => {
+                    const first = await loadLatest(1);
+                    const slugs = ((first && first.results) || []).slice(0, 12)
+                        .map((m) => m && m.slug).filter(Boolean);
+                    for (const slug of slugs) {
+                        if (playCacheGet(slug) || playInflight.has(slug)) continue;
+                        try {
+                            const out = await resolveMoviePlay(slug, { deadlineAt: Date.now() + PLAY_DEADLINE_MS });
+                            if (out && out.code === 200) playCacheSet(slug, out);
+                        } catch (e) {}
+                        await new Promise((r) => setTimeout(r, 1000));
+                    }
                 },
             ]) {
                 try { await job(); } catch (e) {}
