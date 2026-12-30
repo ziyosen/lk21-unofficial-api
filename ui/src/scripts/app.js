@@ -19,6 +19,20 @@ function img(m){const u=m.images||m.image;if(u&&u!=='N/A'&&u.startsWith('/'))ret
 function yr(m){return m.year&&m.year!=='N/A'?esc(m.year):''}
 function rt(m){if(!m.rating||m.rating==='N/A'||m.rating==='0')return '';const v=parseFloat(m.rating);return isFinite(v)?v.toFixed(1):esc(m.rating)}
 async function jget(u){const c=new AbortController();const t=setTimeout(()=>c.abort(),30000);try{const r=await fetch(API+u,{signal:c.signal});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}catch(e){if(e&&e.name==='AbortError')throw new Error('waktu habis (30 detik)');throw e}finally{clearTimeout(t)}}
+async function jget50(base,startPage){
+  const start=Math.max(1,startPage||1);
+  const first=await jget(base+'?page='+start);
+  let results=(first.results||[]).slice();
+  const seen=new Set(results.map(m=>m.slug));
+  let page=start;
+  while(results.length<50 && page<start+6 && page<(first.total_pages||1)){
+    page++;
+    const d=await jget(base+'?page='+page);
+    for(const m of (d.results||[])){ if(m&&m.slug&&!seen.has(m.slug)){seen.add(m.slug);results.push(m);} }
+    if(!(d.results||[]).length) break;
+  }
+  return {results:results.slice(0,50),total_pages:first.total_pages||1};
+}
 function skel(n){return Array.from({length:n}).map(()=>`<div class="skcard"><div class="pw sk"></div><div class="sk" style="height:12px;margin-top:8px;width:80%"></div></div>`).join('')}
 const ICO = {
   star:'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.4l-5.8 3.1 1.1-6.5L2.6 9.4l6.5-.9z"/></svg>',
@@ -47,14 +61,14 @@ function card(m,rank){
 }
 
 /* ================= HOME ================= */
-/* Baris di Home — sesuai arahan bos. base = endpoint tanpa ?page, SEMUA membuka grid penuh endpoint itu.
+/* Baris di Home — sesuai arahan pemilik. base = endpoint tanpa ?page, SEMUA membuka grid penuh endpoint itu.
    Catatan teknis buat Hermes: API belum punya endpoint khusus "series unggulan/update", jadi
-   UNGGULAN dipetakan ke katalog series drama dan UPDATE ke series tahun berjalan (2026). */
+   UNGGULAN memakai /series/featured dan UPDATE memakai /series/updated; tiap section diisi 50 poster. */
 const ROWS = [
   {title:'Film Terbaru',    base:'/movies/latest'},
   {title:'Maraton Drakor',  base:'/series/maraton-drakor'},
-  {title:'SERIES UNGGULAN', base:'/series/genre/drama', rank:true},
-  {title:'SERIES UPDATE',   base:'/series/year/2026'},
+  {title:'SERIES UNGGULAN', base:'/series/featured', rank:true},
+  {title:'SERIES UPDATE',   base:'/series/updated'},
   {title:'Romance Terbaru', base:'/movies/genre/romance'},
   {title:'Horror Terbaru',  base:'/movies/genre/horror'},
 ];
@@ -120,9 +134,9 @@ function buildRows(firstData){
     </div>`).join('');
   ROWS.forEach(async (r,i)=>{
     try{
-      const d=(i===0&&firstData)?firstData:await jget(r.base+'?page=1');
+      const d=(i===0&&firstData)?firstData:((r.base==='/series/featured'||r.base==='/series/updated')?await jget50(r.base,1):await jget(r.base+'?page=1'));
       const el=document.getElementById('row-'+i);
-      if(el) el.innerHTML=(d.results||[]).slice(0,24).map((m,j)=>card(m,r.rank?j+1:0)).join('');
+      if(el) el.innerHTML=(d.results||[]).slice(0,50).map((m,j)=>card(m,r.rank?j+1:0)).join('');
     }catch(e){
       const el=document.getElementById('row-'+i);
       if(el) el.innerHTML=`<div style="color:#6a6a78;font-size:13px;padding:20px 4px">Gagal memuat (${esc(e.message)})</div>`;
@@ -132,11 +146,11 @@ function buildRows(firstData){
 function scrollRow(i,dir){const el=document.getElementById('row-'+i);if(el)el.scrollBy({left:dir*(el.clientWidth*0.8),behavior:'smooth'})}
 
 /* ================= CATEGORY GRID =================
-   Pagination v2 (17 Des 2026, arahan Bos): API total_pages bisa ribuan dan
+   Pagination v2 (17 Des 2026, arahan pemilik): API total_pages bisa ribuan dan
    hasil per page ratusan. UI menampilkan pager penuh (1..20+ dengan
-   ellipsis, prev/next) dan render lokal maks 48 kartu per
+   ellipsis, prev/next) dan render lokal 50 kartu per
    sub-page supaya DOM ringan. */
-const PAGE_RENDER=9999;
+const PAGE_RENDER=50;
 let catCache={key:'',results:[],total:1};
 function buildPageItems(current,total,isMobile){
   if(total<=1) return [1];
@@ -183,7 +197,7 @@ function renderCatGrid(){
   const slice=r.slice((curState.sub-1)*PAGE_RENDER,curState.sub*PAGE_RENDER);
   const g=document.getElementById('catGrid'), sp=document.getElementById('subPager');
   if(g) g.innerHTML=slice.length?slice.map(m=>card(m)).join(''):'<div class="empty">Belum ada data</div>';
-  if(sp) sp.innerHTML=subTotal>1?`<div class="subpager"><button ${curState.sub<=1?'disabled':''} onclick="goCatSub(-1)">‹ Bagian sebelumnya</button><span>Bagian ${curState.sub} / ${subTotal} · ${r.length} judul di halaman ini</span><button ${curState.sub>=subTotal?'disabled':''} onclick="goCatSub(1)">Bagian berikutnya ›</button></div>`:'';
+  if(sp) sp.innerHTML=subTotal>1?`<div class="subpager"><button ${curState.sub<=1?'disabled':''} onclick="goCatSub(-1)">‹ Sebelumnya</button><span>Halaman ${curState.sub} / ${subTotal} · ${r.length} judul</span><button ${curState.sub>=subTotal?'disabled':''} onclick="goCatSub(1)">Berikutnya ›</button></div>`:'';
 }
 function goCatSub(d){curState.sub=(curState.sub||1)+d;renderCatGrid();window.scrollTo({top:0,behavior:'smooth'})}
 function goCatPageTo(page){
@@ -197,8 +211,9 @@ async function goCat(url,title,page){
   window.scrollTo({top:0});
   v.innerHTML=`<div class="pagehead"><h1>${esc(title)}</h1><p>Memuat...</p></div><div class="grid">${Array.from({length:12}).map(()=>'<div class="sk" style="aspect-ratio:2/3"></div>').join('')}</div>`;
   try{
-    const d=await jget(url+`${url.includes('?')?'&':'?'}page=${curState.page}`);
-    catCache={key:url+'|'+curState.page,results:d.results||[],total:d.total_pages||1};
+    const agg=(url==='/series/featured'||url==='/series/updated');
+    const d=agg?await jget50(url,(curState.page-1)*5+1):await jget(url+`${url.includes('?')?'&':'?'}page=${curState.page}`);
+    catCache={key:url+'|'+curState.page,results:d.results||[],total:agg?Math.max(1,Math.ceil((d.total_pages||1)/5)):(d.total_pages||1)};
     v.innerHTML=`<div class="pagehead"><h1>${esc(title)}</h1><p>${catCache.total>1?`Halaman ${curState.page} dari ${catCache.total}`:'Katalog'} · ${catCache.results.length} judul</p></div>
       <div class="grid" id="catGrid"></div><div id="subPager"></div>
       ${pagerHTML(curState.page,catCache.total)}`;
@@ -240,7 +255,7 @@ async function go(kind){
     const d=await jget(cfg.api);
     const seen=new Set(); const items=(d.results||[]).filter(x=>!seen.has(x.href)&&seen.add(x.href));
     const chip=x=>`<button class="chip" onclick="goCat('${cfg.mk(x.href)}','${esc(cfg.head+' — '+x.name).replace(/'/g,"\\'")}')">${esc(x.name)}</button>`;
-    // Dewasa 18+ terpisah (19 Des 2026, Bos): hanya di halaman Genre,
+    // Dewasa 18+ terpisah (19 Des 2026): hanya di halaman Genre,
     // di bawah genre umum. Film semi tidak masuk beranda/search/katalog
     // umum — satu-satunya pintu lewat tiga chip ini.
     if(kind==='genre'){
@@ -252,7 +267,7 @@ async function go(kind){
         {href:'semi-philippines',name:'Semi Philippines'},
       ];
       const chipDewasa=x=>`<button class="chip chip-adult" onclick="goCat('/movies/adult/${x.href}','Dewasa 18+ — ${x.name}',1)"><span class="chip-18">18+</span>${x.name}</button>`;
-      // Bos 21 Des 2026: Dewasa 18+ ditutup kata "Lainnya" — klik
+      // 21 Des 2026: Dewasa 18+ ditutup kata "Lainnya" — klik
       // Lainnya baru keluar Dewasa 18+ (Semi Jepang/Korea/Philippines).
       v.innerHTML=`<div class="pagehead"><h1>${cfg.head}</h1><p>${cfg.sub} · ${umum.length} pilihan</p></div>
       <div class="chips">${umum.map(chip).join('')}<button class="chip" id="adult-more" aria-expanded="false" aria-controls="adult-box">Lainnya</button></div>
@@ -358,7 +373,7 @@ async function openDetail(slug, listTitleEnc){
   sh.innerHTML='<div class="spin"></div>';
   try{
     let m={}, eps=[], isSeries=false;
-    // Paralel (7 Des 2026, Bos: detail 10-30 dtk): /movies/:slug/stream dan
+    // Paralel (7 Des 2026: detail 10-30 dtk): /movies/:slug/stream dan
     // /series/:slug/ independen — dulu berurutan (~26 dtk dingin), kini jalan
     // bersamaan (~13 dtk dingin = max, bukan jumlah). Urutan merge tetap sama:
     // stream dulu (termasuk guard redirect), lalu field series ditimpa.
