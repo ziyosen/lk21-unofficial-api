@@ -501,12 +501,20 @@ if (!UI_PROXY_ONLY) {
         res.json = (body) => json(sanitizeForBrowser(body));
         next();
     });
-    // Token wajib untuk route API bila token terpasang. Static UI di Railway
-    // juga ditutup (UI resmi hanya dari VM/Altare) supaya tidak ada salinan
-    // HTML publik di domain Railway.
+    // Katalog publik boleh langsung dari browser ke domain API (seperti
+    // kemarin; domain terlihat tidak apa-apa). Token TIDAK pernah masuk UI:
+    // route play/stream/detail/hls/img tetap wajib token server-ke-server
+    // lewat proxy UI, jadi token tidak bocor dan jalur putar tetap terkunci.
+    const PUBLIC_CATALOG = [
+        /^\/search$/, /^\/movies\/(latest|genres|years|countries)$/,
+        /^\/movies\/(genre|year|country|adult)\/[A-Za-z0-9_-]+$/,
+        /^\/series\/(maraton-drakor|genres|countries|years|latest|featured|updated)$/,
+        /^\/series\/(genre|year|country)\/[A-Za-z0-9_-]+$/,
+    ];
     app.use((req, res, next) => {
         if (req.path === "/healthz") return res.json({ status: true });
         if (!ZONA_API_TOKEN) return next();
+        if (req.method === "GET" && PUBLIC_CATALOG.some((re) => re.test(req.path))) return next();
         if (tokenOk(req)) return next();
         return res.status(401).json({ status: false, message: "Tidak diizinkan" });
     });
@@ -3066,58 +3074,35 @@ app.get("/series/year/:year", async (req, res) => {
     }
 });
 
-app.get("/series/latest", async (req, res) => {
-    try {
-        const page = validPage(req, res);
-        if (page === null) return;
-        const ck = "series-latest:" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
+// featured/updated/latest isinya sama (latestSeries): satu cache bersama
+// + dedupe request bersamaan, supaya dua section beranda tidak scrape
+// halaman yang sama dua kali saat dingin (terukur ~3 dtk/halaman dingin).
+const __seriesLatestInflight = new Map();
+async function seriesLatestCached(page) {
+    const ck = "series-latest:" + page;
+    const hit = __cacheGet(ck, 1800000);
+    if (hit) return hit;
+    if (__seriesLatestInflight.has(ck)) return __seriesLatestInflight.get(ck);
+    const job = (async () => {
         const { total_pages, series } = await latestSeries(page);
         const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
         __cacheSet(ck, out);
-        res.json(out);
-    } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
-    }
-});
-
-// 30 Nov 2026: /series/featured & /series/updated — sebelumnya tidak ada
-// route khusus, jadi jatuh ke /series/:slug/ (detail) dan upstream
-// /tv/featured & /tv/updated 404. Upstream tidak punya halaman featured/
-// updated terpisah; pakai daftar series terbaru yang sama seperti /latest
-// (sumber /tv/) supaya section SERI UNGGULAN & SERI UPDATE terisi.
-app.get("/series/featured", async (req, res) => {
-    try {
-        const page = validPage(req, res);
-        if (page === null) return;
-        const ck = "series-featured:" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
-        const { total_pages, series } = await latestSeries(page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
-        __cacheSet(ck, out);
-        res.json(out);
-    } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
-    }
-});
-
-app.get("/series/updated", async (req, res) => {
-    try {
-        const page = validPage(req, res);
-        if (page === null) return;
-        const ck = "series-updated:" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
-        const { total_pages, series } = await latestSeries(page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
-        __cacheSet(ck, out);
-        res.json(out);
-    } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
-    }
-});
+        return out;
+    })();
+    __seriesLatestInflight.set(ck, job);
+    try { return await job; } finally { __seriesLatestInflight.delete(ck); }
+}
+for (const route of ["/series/latest", "/series/featured", "/series/updated"]) {
+    app.get(route, async (req, res) => {
+        try {
+            const page = validPage(req, res);
+            if (page === null) return;
+            res.json(await seriesLatestCached(page));
+        } catch (err) {
+            res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
+        }
+    });
+}
 
 app.get("/series/:slug/stream", async (req, res) => {
     try {

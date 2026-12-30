@@ -1,5 +1,6 @@
 /* ================= CONFIG ================= */
-const API = '/api'; /* same-origin proxy server UI; domain API asli tidak pernah ke browser (30 Des 2026) */
+const API = '/api'; /* proxy server UI untuk play/stream/detail: token hanya di server, tidak pernah ke browser */
+const API_CATALOG = 'https://zona-api-production-7f0ad9b7.up.railway.app'; /* katalog langsung ke domain API seperti kemarin; tanpa token */
 const NAV = [
   {id:'home',    label:'Beranda'},
   {id:'series',  label:'Series'},
@@ -18,20 +19,44 @@ function sq(s){return esc(String(s??'').replace(/['"\\]/g,''))}
 function img(m){const u=m.images||m.image;if(u&&u!=='N/A'&&u.startsWith('/'))return esc(u);return PLACE}
 function yr(m){return m.year&&m.year!=='N/A'?esc(m.year):''}
 function rt(m){if(!m.rating||m.rating==='N/A'||m.rating==='0')return '';const v=parseFloat(m.rating);return isFinite(v)?v.toFixed(1):esc(m.rating)}
-async function jget(u){const c=new AbortController();const t=setTimeout(()=>c.abort(),30000);try{const r=await fetch(API+u,{signal:c.signal});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}catch(e){if(e&&e.name==='AbortError')throw new Error('waktu habis (30 detik)');throw e}finally{clearTimeout(t)}}
+/* Katalog: langsung domain API + cache memori 5 menit + dedupe request
+   bersamaan. Play/stream/detail: tetap proxy /api (token di server). */
+const jgetCache=new Map();
+function isPlayPath(u){return /\/(play|stream)(\?|$)/.test(u)||/^\/series\/[^/?]+\/?(\?|$)/.test(u)&&!/^\/series\/(maraton-drakor|genres|countries|years|latest|featured|updated|genre\/|country\/|year\/)/.test(u)}
+async function jget(u){
+  const play=isPlayPath(u);
+  if(!play){
+    const hit=jgetCache.get(u);
+    if(hit&&Date.now()-hit.ts<300000)return hit.val;
+    if(hit&&hit.promise)return hit.promise;
+  }
+  const job=(async()=>{
+    const c=new AbortController();const t=setTimeout(()=>c.abort(),30000);
+    try{const r=await fetch((play?API:API_CATALOG)+u,{signal:c.signal});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json()}
+    catch(e){if(e&&e.name==='AbortError')throw new Error('waktu habis (30 detik)');throw e}finally{clearTimeout(t)}
+  })();
+  if(!play){
+    jgetCache.set(u,{ts:Date.now(),promise:job});
+    job.then(val=>jgetCache.set(u,{ts:Date.now(),val}),()=>jgetCache.delete(u));
+  }
+  return job;
+}
 async function jget50(base,startPage){
   const start=Math.max(1,startPage||1);
-  const first=await jget(base+'?page='+start);
-  let results=(first.results||[]).slice();
-  const seen=new Set(results.map(m=>m.slug));
-  let page=start;
-  while(results.length<50 && page<start+6 && page<(first.total_pages||1)){
+  /* 5 halaman paralel (12/halaman = 60, dedup lalu potong 50): berurutan
+     terukur ~11 dtk dingin, paralel satu ronde ~3-6 dtk. Isi tetap 50. */
+  const pages=await Promise.all([0,1,2,3,4].map(i=>jget(base+'?page='+(start+i)).catch(()=>({results:[]}))));
+  const seen=new Set();const results=[];
+  for(const d of pages)for(const m of (d.results||[])){if(m&&m.slug&&!seen.has(m.slug)){seen.add(m.slug);results.push(m);}}
+  let page=start+4;
+  const total=pages[0].total_pages||1;
+  while(results.length<50&&page<start+9&&page<total){
     page++;
-    const d=await jget(base+'?page='+page);
-    for(const m of (d.results||[])){ if(m&&m.slug&&!seen.has(m.slug)){seen.add(m.slug);results.push(m);} }
-    if(!(d.results||[]).length) break;
+    const d=await jget(base+'?page='+page).catch(()=>({results:[]}));
+    for(const m of (d.results||[])){if(m&&m.slug&&!seen.has(m.slug)){seen.add(m.slug);results.push(m);}}
+    if(!(d.results||[]).length)break;
   }
-  return {results:results.slice(0,50),total_pages:first.total_pages||1};
+  return {results:results.slice(0,50),total_pages:total};
 }
 function skel(n){return Array.from({length:n}).map(()=>`<div class="skcard"><div class="pw sk"></div><div class="sk" style="height:12px;margin-top:8px;width:80%"></div></div>`).join('')}
 const ICO = {
