@@ -2832,7 +2832,11 @@ async function aggPage(key, fetchPage, page, opts) {
         while (st.items.length < need && !st.exhausted && scanned < maxScan && Date.now() - t0 < budgetMs) {
             const pages = [];
             for (let i = 0; i < batch && scanned + i < maxScan; i++) pages.push(st.next + i);
-            const settled = await Promise.allSettled(pages.map((pp) => fetchPage(pp)));
+            const remain = Math.max(3000, budgetMs - (Date.now() - t0));
+            const settled = await Promise.allSettled(pages.map((pp) => Promise.race([
+                fetchPage(pp),
+                new Promise((_, rej) => setTimeout(() => rej(new Error("agg fetch timeout")), remain)),
+            ])));
             let anyOk = false;
             for (let i = 0; i < settled.length; i++) {
                 const r = settled[i];
@@ -2849,7 +2853,7 @@ async function aggPage(key, fetchPage, page, opts) {
             st.next += pages.length;
             scanned += pages.length;
             if (!anyOk) {
-                if (st.items.length >= (page - 1) * 50 + 1) break;
+                if (st.items.length > (page - 1) * 50) break;
                 throw (settled.find((x) => x.status === "rejected") || {}).reason || new Error("listing gagal");
             }
         }
@@ -3037,7 +3041,7 @@ app.get("/movies/country/:country", async (req, res) => {
         const out = await aggOut("movies-country:" + country, async (pp) => {
             const r = await getMovieByCountry(country, pp);
             return { items: await dropAdult(r.movies), total_pages: r.total_pages };
-        }, page, { batch: 4, maxScan: 20, budgetMs: 26000 });
+        }, page, { batch: 2, maxScan: 16, budgetMs: 24000 });
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3130,7 +3134,7 @@ app.get("/series/genre/:genre", async (req, res) => {
                 return { items, total_pages: g.total_pages };
             }
             return { items, total_pages: r.total_pages };
-        }, page, { batch: 2, maxScan: 10 });
+        }, page, { batch: 1, maxScan: 8, budgetMs: 24000 });
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3431,7 +3435,7 @@ if (!UI_PROXY_ONLY) {
         ...COUNTRIES_CANON.map((c) => () => aggOut("movies-country:" + c.href, async (pp) => {
             const r = await getMovieByCountry(c.href, pp);
             return { items: await dropAdult(r.movies), total_pages: r.total_pages };
-        }, 1, { batch: 4, maxScan: 20, budgetMs: 26000 })),
+        }, 1, { batch: 2, maxScan: 16, budgetMs: 24000 })),
     ];
     let prewarming = false;
     const runPrewarm = async () => {
