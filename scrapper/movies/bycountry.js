@@ -167,8 +167,6 @@ async function getMovieByCountry(countryid, page = 1) {
             // dikunci di cache, biar request berikut mencoba lagi.
             if (bersih.length) {
                 listingCache.set(key, { ts: Date.now(), val });
-                const id = String(countryid).toLowerCase();
-                if (!knownCap.has(id) || knownCap.get(id) < p) knownCap.set(id, Math.max(knownCap.get(id) || 0, p));
                 if (p === 1) probeCap(countryid, total);
             } else if (p > 1) {
                 knownCap.set(String(countryid).toLowerCase(), Math.min(knownCap.get(String(countryid).toLowerCase()) || p - 1, p - 1));
