@@ -697,16 +697,19 @@ app.use((req, res, next) => {
 });
 
 /* Validasi input (audit keamanan 20 Des 2026): slug/genre/negara/kategori
-   hanya pola slug WP; page 1..100; query pencarian maks 100 char.
+   hanya pola slug WP; query pencarian maks 100 char.
    Tanpa ini slug %2e%2e%2f... diteruskan ke URL upstream (path traversal
-   di host sumber) dan page=999999 memicu scrape halaman sampah. */
+   di host sumber) dan page raksasa memicu scrape halaman sampah.
+   Page sah 1..10000 (30 Des 2026 malam: total Film Terbaru 1913, pola
+   lama 1-3 digit membuat halaman 1000-1913 HTTP 400 padahal tombolnya
+   ditampilkan pager; ujung katalog ditangani catalogPage). */
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/;
 function validPage(req, res) {
     if (req.query.page === undefined) return 1;
     const raw = String(req.query.page);
-    if (!/^\d{1,3}$/.test(raw)) { res.status(400).json({ status: false, message: "Parameter page tidak valid" }); return null; }
+    if (!/^\d{1,5}$/.test(raw)) { res.status(400).json({ status: false, message: "Parameter page tidak valid" }); return null; }
     const page = parseInt(raw, 10);
-    if (page < 1 || page > 2000) { res.status(400).json({ status: false, message: "Parameter page tidak valid" }); return null; }
+    if (page < 1 || page > 10000) { res.status(400).json({ status: false, message: "Parameter page tidak valid" }); return null; }
     return page;
 }
 for (const k of ["slug", "genre", "country", "category"]) {
@@ -2807,10 +2810,9 @@ app.get("/search", async (req, res) => {
         // Cache pencarian 5 mnt (03 Des: tiap cari scrape ulang 6-7 dtk,
         // call ke-2 pun tetap lambat karena tidak ada cache sama sekali).
         // Katalog berubah pelan (rilis baru harian) - TTL 5 mnt aman.
-        const sck = "search:" + String(query).toLowerCase().trim() + ":" + page;
-        const out = await cachedListing(sck, 3600000, async () => {
-            const { results, total_pages } = await searchMovie(query, page);
-            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(results) };
+        const out = await catalogPage("search:" + String(query).toLowerCase().trim(), page, 3600000, (p) => async () => {
+            const { results, total_pages } = await searchMovie(query, p);
+            return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(results) };
         }, { staleMs: 3600000 });
         res.json(out);
     } catch (err) {
@@ -2896,10 +2898,83 @@ async function cachedListing(key, ttlMs, loader, opts) {
     }
 }
 
+/* Pagination ujung konkret semua katalog (30 Des 2026 malam, Bos:
+   Film Terbaru halaman 1913 HTTP 400; katalog lain cek, halaman error
+   hapus tombolnya dari pagination). Semua listing berpaginasi lewat
+   catalogPage: halaman lewat ujung / kosong / scrape gagal sesudah
+   retry sekali -> 200 kosong total konkret (bukan 400/500), batas
+   ujung terbukti diingat 6 jam sehingga total_pages halaman 1 ikut
+   turun dan tombol halaman error hilang dari pager UI. Halaman >100
+   belajar total dari halaman 1 dulu (biasanya cache) supaya halaman
+   sampah tidak di-scrape; halaman 1 error tetap error apa adanya
+   (gangguan nyata, bukan ujung). Gagal scrape + halaman 1 ikut gagal
+   = outage: balas kosong tanpa mengingat cap, tombol kembali sendiri
+   sesudah sumber pulih. */
+const __catalogCap = new Map(); // baseKey -> {cap, ts}
+const __CATALOG_CAP_MS = 6 * 3600 * 1000;
+function __capGet(k) {
+    const e = __catalogCap.get(k);
+    if (!e) return 0;
+    if (Date.now() - e.ts > __CATALOG_CAP_MS) { __catalogCap.delete(k); return 0; }
+    return e.cap;
+}
+function __capSet(k, cap) {
+    if (!(cap >= 1)) return;
+    const old = __capGet(k);
+    __catalogCap.set(k, { cap: old ? Math.min(old, cap) : cap, ts: Date.now() });
+}
+async function catalogPage(baseKey, page, ttlMs, makeLoader, opts) {
+    const emptyOut = (total) => ({ status: true, developers: Developers,
+        current_page: page, total_pages: Math.max(1, total), results: [] });
+    const cap0 = __capGet(baseKey);
+    if (cap0 && page > cap0) return emptyOut(cap0);
+    if (page > 100) {
+        try {
+            const first = await cachedListing(baseKey + ":1", ttlMs, makeLoader(1), opts);
+            const ft = (first && first.total_pages) || 0;
+            const capF = __capGet(baseKey);
+            const known = capF ? Math.min(ft || capF, capF) : ft;
+            if (known && page > known) { __capSet(baseKey, known); return emptyOut(known); }
+        } catch (e) { /* halaman 1 gagal belajar: lanjut scrape halaman ini */ }
+    }
+    let out = null, err = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try { out = await cachedListing(baseKey + ":" + page, ttlMs, makeLoader(page), opts); err = null; break; }
+        catch (e) { err = e; if (page === 1) throw e; }
+    }
+    const results = (out && out.results) || [];
+    if (!err && results.length) {
+        const cap = __capGet(baseKey);
+        let total = Math.max(out.total_pages || 0, page);
+        if (cap) total = Math.min(total, Math.max(cap, page));
+        return total === out.total_pages ? out : { ...out, total_pages: total };
+    }
+    if (page === 1) return emptyOut(1); // katalog kosong: pager hilang
+    if (!err) {
+        // Kosong terbukti (sumber hidup): ujung = min(page-1, total klaim
+        // sumber bila lebih kecil). Tombol halaman ini hilang sesudahnya.
+        const claimed = (out && out.total_pages) || 0;
+        const cap = claimed && claimed < page ? claimed : page - 1;
+        __capSet(baseKey, cap);
+        return emptyOut(__capGet(baseKey) || cap);
+    }
+    // Scrape gagal 2x: pelajari total halaman 1; hanya ingat cap bila
+    // halaman 1 hidup (bukti ujung, bukan outage).
+    try {
+        const first = await cachedListing(baseKey + ":1", ttlMs, makeLoader(1), opts);
+        const ft = (first && first.total_pages) || 0;
+        const cap = ft ? Math.min(page - 1, ft) : page - 1;
+        __capSet(baseKey, cap);
+        return emptyOut(__capGet(baseKey) || cap);
+    } catch (e) {
+        return emptyOut(page - 1);
+    }
+}
+
 async function loadLatest(page) {
-    return cachedListing("latest:" + page, 1800000, async () => {
-        const { total_pages, movies } = await latestMovies(page);
-        return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+    return catalogPage("latest", page, 1800000, (p) => async () => {
+        const { total_pages, movies } = await latestMovies(p);
+        return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(movies) };
     });
 }
 app.get("/movies/latest", async (req, res) => {
@@ -2946,10 +3021,9 @@ app.get("/movies/adult/:category", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const ck = "movies-adult:" + req.params.category + ":" + page;
-        const out = await cachedListing(ck, 1800000, async () => {
-            const { total_pages, movies } = await getAdultByCategory(req.params.category, page);
-            return { status: true, developers: Developers, current_page: page, total_pages, results: movies };
+        const out = await catalogPage("movies-adult:" + req.params.category, page, 1800000, (p) => async () => {
+            const { total_pages, movies } = await getAdultByCategory(req.params.category, p);
+            return { status: true, developers: Developers, current_page: p, total_pages, results: movies };
         }, { staleMs: 2 * 3600 * 1000 });
         const movies = out.results || [];
         res.json(out);
@@ -2973,10 +3047,9 @@ app.get("/movies/genre/:genre", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const ck = "movies-genre:" + req.params.genre + ":" + page;
-        res.json(await cachedListing(ck, 3600000, async () => {
-            const { total_pages, movies } = await getMovieByGenre(req.params.genre, page);
-            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+        res.json(await catalogPage("movies-genre:" + req.params.genre, page, 3600000, (p) => async () => {
+            const { total_pages, movies } = await getMovieByGenre(req.params.genre, p);
+            return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(movies) };
         }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -2987,10 +3060,9 @@ app.get("/movies/year/:year", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const ck = "movies-year:" + req.params.year + ":" + page;
-        res.json(await cachedListing(ck, 3600000, async () => {
-            const { total_pages, movies } = await getMovieByYears(req.params.year, page);
-            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+        res.json(await catalogPage("movies-year:" + req.params.year, page, 3600000, (p) => async () => {
+            const { total_pages, movies } = await getMovieByYears(req.params.year, p);
+            return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(movies) };
         }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3002,10 +3074,9 @@ app.get("/movies/country/:country", async (req, res) => {
         const page = validPage(req, res);
         if (page === null) return;
         const country = COUNTRY_ALIAS[String(req.params.country).toLowerCase()] || req.params.country;
-        const ck = "movies-country:" + country + ":" + page;
-        res.json(await cachedListing(ck, 3600000, async () => {
-            const { total_pages, movies } = await getMovieByCountry(country, page);
-            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+        res.json(await catalogPage("movies-country:" + country, page, 3600000, (p) => async () => {
+            const { total_pages, movies } = await getMovieByCountry(country, p);
+            return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(movies) };
         }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3025,7 +3096,10 @@ app.get("/series/maraton-drakor", async (req, res) => {
     }
 });
 async function loadMaraton(page) {
-    return cachedListing("nd-maraton50:" + page, 1800000, async () => {
+    return catalogPage("nd-maraton50", page, 1800000, (p) => () => loadMaratonRaw(p));
+}
+async function loadMaratonRaw(page) {
+    return (async () => {
         const [r1, r2] = await Promise.allSettled([
             getNontondramaListing((page - 1) * 2 + 1),
             getNontondramaListing((page - 1) * 2 + 2),
@@ -3049,7 +3123,7 @@ async function loadMaraton(page) {
         return { status: true, developers: Developers, current_page: page,
             total_pages: global.__maratonTotalPages || Math.ceil(srcTotalM / 2),
             results: (await dropAdult(mergedM)).slice(0, 50) };
-    });
+    })();
 }
 
 // Detail sumber baru: slug tv13 302-redirect ke nontondrama, jadi detail
@@ -3104,19 +3178,18 @@ app.get("/series/genre/:genre", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const ck = "series-genre:" + req.params.genre + ":" + page;
-        return res.json(await cachedListing(ck, 3600000, async () => {
-        const r = await getSeriesByGenre(req.params.genre, page);
+        return res.json(await catalogPage("series-genre:" + req.params.genre, page, 3600000, (p) => async () => {
+        const r = await getSeriesByGenre(req.params.genre, p);
         let items = await dropAdult(r.series);
         let total_pages = r.total_pages;
         if (!items.length) {
             // Sumber series /genre/<slug> 0 untuk 27/29 genre: ambil
             // series dari taksonomi genre film yang sama (is_series).
-            const g = await getMovieByGenre(req.params.genre, page);
+            const g = await getMovieByGenre(req.params.genre, p);
             items = await dropAdult((g.movies || []).filter((m) => m && m.is_series));
             total_pages = g.total_pages;
         }
-        return { status: true, developers: Developers, current_page: page, total_pages, results: items };
+        return { status: true, developers: Developers, current_page: p, total_pages, results: items };
         }, { cacheEmpty: true }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3137,10 +3210,9 @@ app.get("/series/country/:country", async (req, res) => {
         const page = validPage(req, res);
         if (page === null) return;
         const scountry = COUNTRY_ALIAS[String(req.params.country).toLowerCase()] || req.params.country;
-        const ck = "series-country:" + scountry + ":" + page;
-        res.json(await cachedListing(ck, 3600000, async () => {
-            const { total_pages, series } = await getSeriesByCountry(scountry, page);
-            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
+        res.json(await catalogPage("series-country:" + scountry, page, 3600000, (p) => async () => {
+            const { total_pages, series } = await getSeriesByCountry(scountry, p);
+            return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(series) };
         }, { cacheEmpty: true }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3160,10 +3232,9 @@ app.get("/series/year/:year", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const ck = "series-year:" + req.params.year + ":" + page;
-        res.json(await cachedListing(ck, 3600000, async () => {
-            const { total_pages, series } = await getSeriesByYears(req.params.year, page);
-            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
+        res.json(await catalogPage("series-year:" + req.params.year, page, 3600000, (p) => async () => {
+            const { total_pages, series } = await getSeriesByYears(req.params.year, p);
+            return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(series) };
         }, { cacheEmpty: true }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3180,8 +3251,14 @@ async function seriesLatestCached(page) {
     }, { cacheEmpty: true });
 }
 async function seriesPool50(page, sortRating) {
-    const ck = (sortRating ? "series-featured50:" : "series-updated50:") + page;
-    return cachedListing(ck, 1800000, () => seriesPool50Load(page, sortRating));
+    return catalogPage(sortRating ? "series-featured50" : "series-updated50",
+        page, 1800000, (p) => () => seriesPool50Load(p, sortRating));
+}
+async function seriesLatestPage(page) {
+    return catalogPage("series-latest", page, 1800000, (p) => async () => {
+        const { total_pages, series } = await latestSeries(p);
+        return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(series) };
+    }, { cacheEmpty: true });
 }
 async function seriesPool50Load(page, sortRating) {
     const srcPages = [];
@@ -3218,7 +3295,7 @@ for (const route of ["/series/latest", "/series/featured", "/series/updated"]) {
         try {
             const page = validPage(req, res);
             if (page === null) return;
-            if (route === "/series/latest") return res.json(await seriesLatestCached(page));
+            if (route === "/series/latest") return res.json(await seriesLatestPage(page));
             res.json(await seriesPool50(page, route === "/series/featured"));
         } catch (err) {
             res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3426,6 +3503,12 @@ if (!UI_PROXY_ONLY) {
                     ({ status: true, developers: Developers, results: await getYearsMovies() })),
                 () => cachedListing("countries", 9 * 3600 * 1000, async () =>
                     ({ status: true, developers: Developers, results: COUNTRIES_CANON })),
+                // Probe halaman ujung Film Terbaru: hangatkan + pelajari
+                // cap ujung nyata sebelum tombolnya diklik pengunjung.
+                async () => {
+                    const first = await loadLatest(1);
+                    if (first && first.total_pages > 1) await loadLatest(first.total_pages);
+                },
             ]) {
                 try { await job(); } catch (e) {}
                 await new Promise((r) => setTimeout(r, 1000));
