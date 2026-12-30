@@ -1795,6 +1795,17 @@ app.get("/movies/:slug/play", async (req, res) => {
                     return { code: 200, body: { status: true, title: ep.title || slug, poster: ep.poster || null, hls: hlsUrl(ep.file), direct: ep.file, provider: "nontondrama", kind: streamKind(ep.file) } };
                 } catch (e) { return new Promise(() => {}); }
             })(),
+            // Varian toggle "the-" paralel (30 Des: the-blue-road-2026
+            // timeout 30 dtk -> 502, blue-road-2026 bisa; episode varian
+            // 1,8 dtk). Kontender gagal = diam, bukan 404.
+            (async () => {
+                if (!slug.startsWith("the-")) return new Promise(() => {});
+                try {
+                    const v = await resolveMoviePlay(slug.slice(4), { deadlineAt });
+                    if (v && v.code === 200) return v;
+                } catch (e) {}
+                return new Promise(() => {});
+            })(),
             new Promise((resolve) => setTimeout(() => resolve({ code: 404, body: { status: false, message: "Player tidak ditemukan" } }), isSeriesSlug ? PLAY_DEADLINE_SERIES_MS : PLAY_DEADLINE_MS))
         ])))();
         playInflight.set(slug, resolveJob);
