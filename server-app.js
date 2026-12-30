@@ -540,7 +540,7 @@ async function proxyUpstream(req, res, upstreamPath, opts) {
         for (let attempt = 0; attempt < 3; attempt++) {
             if (attempt > 0) await new Promise((r) => setTimeout(r, attempt === 1 ? 400 : 900));
             const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), attempt === 0 ? 20000 : 8000);
+            const timer = setTimeout(() => ctrl.abort(), attempt === 0 ? 29000 : 8000);
             try {
                 const headers = { "User-Agent": req.headers["user-agent"] || "Mozilla/5.0", Accept: req.headers.accept || "*/*" };
                 if (ZONA_API_TOKEN) headers["x-api-token"] = ZONA_API_TOKEN;
