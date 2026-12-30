@@ -2808,13 +2808,10 @@ app.get("/search", async (req, res) => {
         // call ke-2 pun tetap lambat karena tidak ada cache sama sekali).
         // Katalog berubah pelan (rilis baru harian) - TTL 5 mnt aman.
         const sck = "search:" + String(query).toLowerCase().trim() + ":" + page;
-        const shit = __cacheGet(sck, 3600000);
-        if (shit) return res.json(shit);
-
-        const { results, total_pages } = await searchMovie(query, page);
-        const clean = await dropAdult(results);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: clean };
-        __cacheSet(sck, out);
+        const out = await cachedListing(sck, 3600000, async () => {
+            const { results, total_pages } = await searchMovie(query, page);
+            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(results) };
+        }, { staleMs: 3600000 });
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -2841,22 +2838,75 @@ function __cacheGet(key, ttlMs) {
 function __cacheSet(key, val) {
     // LRU: buang entri TERLAMA saja, jangan clear-all (03 Des: clear-all saat
     // >200 entri bikin semua halaman listing dingin serentak 5-19 dtk).
-    if (__listingCache.size >= __listingCacheMax) { const k = __listingCache.keys().next().value; __listingCache.delete(k); }
+    if (__listingCache.size >= __listingCacheMax && !__listingCache.has(key)) { const k = __listingCache.keys().next().value; __listingCache.delete(k); }
+    // delete+set supaya urutan Map = urutan pemakaian terakhir (LRU nyata).
+    __listingCache.delete(key);
     __listingCache.set(key, { ts: Date.now(), val });
 }
 
+/* SWR listing (30 Des 2026 malam): pola play-cache diterapkan ke
+   katalog. Dulu TTL lewat = entri dihapus keras, pengunjung pertama
+   menanggung scrape dingin 18-28 dtk dan request bersamaan scrape dobel
+   (belum ada single-flight listing). Sekarang: segar -> sajikan; lewat TTL
+   tapi masih dalam jendela stale -> sajikan stale INSTAN + refresh
+   background (maks 2 bersamaan, gagal refresh stale tetap dipakai);
+   dingin total -> satu scrape bersama (single-flight) untuk semua
+   penunggu. Loader gagal saat ada stale lama -> stale disajikan, bukan
+   500. Isi/route/pagination tidak berubah, hanya cara cache bekerja. */
+const __listingInflight = new Map();
+let __listingRefreshActive = 0;
+const __LISTING_STALE_MS = 6 * 3600 * 1000; // stale maks 6 jam sesudah TTL
+function __listingLoad(key, loader, cacheEmpty) {
+    if (__listingInflight.has(key)) return __listingInflight.get(key);
+    const job = (async () => {
+        const out = await loader();
+        if (cacheEmpty || (out && Array.isArray(out.results) && out.results.length)) __cacheSet(key, out);
+        return out;
+    })();
+    __listingInflight.set(key, job);
+    job.then(() => __listingInflight.delete(key), () => __listingInflight.delete(key));
+    return job;
+}
+async function cachedListing(key, ttlMs, loader, opts) {
+    const staleMs = (opts && opts.staleMs) || __LISTING_STALE_MS;
+    const cacheEmpty = !!(opts && opts.cacheEmpty);
+    const e = __listingCache.get(key);
+    if (e) {
+        const age = Date.now() - e.ts;
+        if (age <= ttlMs) {
+            // sentuh LRU tanpa mengubah ts kesegaran
+            __listingCache.delete(key); __listingCache.set(key, e);
+            return e.val;
+        }
+        if (age <= ttlMs + staleMs) {
+            if (!__listingInflight.has(key) && __listingRefreshActive < 2) {
+                __listingRefreshActive++;
+                __listingLoad(key, loader, cacheEmpty)
+                    .catch(() => { /* gagal refresh: stale tetap dipakai */ })
+                    .finally(() => { __listingRefreshActive--; });
+            }
+            return e.val;
+        }
+    }
+    try {
+        return await __listingLoad(key, loader, cacheEmpty);
+    } catch (err) {
+        if (e) return e.val; // scrape gagal total: stale lama > 500
+        throw err;
+    }
+}
+
+async function loadLatest(page) {
+    return cachedListing("latest:" + page, 1800000, async () => {
+        const { total_pages, movies } = await latestMovies(page);
+        return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+    });
+}
 app.get("/movies/latest", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const ck = "latest:" + page;
-        const hit = __cacheGet(ck, 1200000);
-        if (hit) return res.json(hit);
-        const { total_pages, movies } = await latestMovies(page);
-        const clean = await dropAdult(movies);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: clean };
-        __cacheSet(ck, out);
-        res.json(out);
+        res.json(await loadLatest(page));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -2864,13 +2914,9 @@ app.get("/movies/latest", async (req, res) => {
 
 app.get("/movies/genres", async (_, res) => {
     try {
-        // TTL 6-12 jam (8 Des, kesepakatan Muse+Hermes): daftar genre nyaris tak pernah berubah.
-        const hit = __cacheGet("genres", 9 * 3600 * 1000);
-        if (hit) return res.json(hit);
-        const genres = await getGenresMovies();
-        const out = { status: true, developers: Developers, results: genres };
-        __cacheSet("genres", out);
-        res.json(out);
+        // TTL 6-12 jam (8 Des): daftar genre nyaris tak pernah berubah.
+        res.json(await cachedListing("genres", 9 * 3600 * 1000, async () =>
+            ({ status: true, developers: Developers, results: await getGenresMovies() })));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -2878,12 +2924,8 @@ app.get("/movies/genres", async (_, res) => {
 
 app.get("/movies/years", async (_, res) => {
     try {
-        const hit = __cacheGet("years", 9 * 3600 * 1000); // TTL 6-12 jam (8 Des, kesepakatan Muse+Hermes)
-        if (hit) return res.json(hit);
-        const years = await getYearsMovies();
-        const out = { status: true, developers: Developers, results: years };
-        __cacheSet("years", out);
-        res.json(out);
+        res.json(await cachedListing("years", 9 * 3600 * 1000, async () =>
+            ({ status: true, developers: Developers, results: await getYearsMovies() })));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -2891,11 +2933,8 @@ app.get("/movies/years", async (_, res) => {
 
 app.get("/movies/countries", async (_, res) => {
     try {
-        const hit = __cacheGet("countries", 9 * 3600 * 1000); // TTL 6-12 jam (8 Des, kesepakatan Muse+Hermes)
-        if (hit) return res.json(hit);
-        const out = { status: true, developers: Developers, results: COUNTRIES_CANON };
-        __cacheSet("countries", out);
-        res.json(out);
+        res.json(await cachedListing("countries", 9 * 3600 * 1000, async () =>
+            ({ status: true, developers: Developers, results: COUNTRIES_CANON })));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -2908,11 +2947,11 @@ app.get("/movies/adult/:category", async (req, res) => {
         const page = validPage(req, res);
         if (page === null) return;
         const ck = "movies-adult:" + req.params.category + ":" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
-        const { total_pages, movies } = await getAdultByCategory(req.params.category, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: movies };
-        __cacheSet(ck, out);
+        const out = await cachedListing(ck, 1800000, async () => {
+            const { total_pages, movies } = await getAdultByCategory(req.params.category, page);
+            return { status: true, developers: Developers, current_page: page, total_pages, results: movies };
+        }, { staleMs: 2 * 3600 * 1000 });
+        const movies = out.results || [];
         res.json(out);
         /* Warm 4 judul teratas halaman 1 di background (berurutan): resolve
            + playlist + seg0 siap sebelum kartu diklik. Cache resolve 120
@@ -2935,12 +2974,10 @@ app.get("/movies/genre/:genre", async (req, res) => {
         const page = validPage(req, res);
         if (page === null) return;
         const ck = "movies-genre:" + req.params.genre + ":" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
-        const { total_pages, movies } = await getMovieByGenre(req.params.genre, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
-        __cacheSet(ck, out);
-        res.json(out);
+        res.json(await cachedListing(ck, 3600000, async () => {
+            const { total_pages, movies } = await getMovieByGenre(req.params.genre, page);
+            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+        }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -2951,12 +2988,10 @@ app.get("/movies/year/:year", async (req, res) => {
         const page = validPage(req, res);
         if (page === null) return;
         const ck = "movies-year:" + req.params.year + ":" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
-        const { total_pages, movies } = await getMovieByYears(req.params.year, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
-        if (out.results.length) __cacheSet(ck, out);
-        res.json(out);
+        res.json(await cachedListing(ck, 3600000, async () => {
+            const { total_pages, movies } = await getMovieByYears(req.params.year, page);
+            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+        }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -2968,12 +3003,10 @@ app.get("/movies/country/:country", async (req, res) => {
         if (page === null) return;
         const country = COUNTRY_ALIAS[String(req.params.country).toLowerCase()] || req.params.country;
         const ck = "movies-country:" + country + ":" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
-        const { total_pages, movies } = await getMovieByCountry(country, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
-        if (out.results.length) __cacheSet(ck, out);
-        res.json(out);
+        res.json(await cachedListing(ck, 3600000, async () => {
+            const { total_pages, movies } = await getMovieByCountry(country, page);
+            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+        }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -2986,9 +3019,13 @@ app.get("/series/maraton-drakor", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const ck = "nd-maraton50:" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
+        return res.json(await loadMaraton(page));
+    } catch (err) {
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
+    }
+});
+async function loadMaraton(page) {
+    return cachedListing("nd-maraton50:" + page, 1800000, async () => {
         const [r1, r2] = await Promise.allSettled([
             getNontondramaListing((page - 1) * 2 + 1),
             getNontondramaListing((page - 1) * 2 + 2),
@@ -3006,18 +3043,14 @@ app.get("/series/maraton-drakor", async (req, res) => {
         if (srcTotalM) global.__maratonTotalPages = Math.max(global.__maratonTotalPages || 0, Math.ceil(srcTotalM / 2));
         if (!mergedM.length) {
             if (page === 1 && r1.status === "rejected") throw r1.reason;
-            return res.json({ status: true, developers: Developers, current_page: page,
-                total_pages: global.__maratonTotalPages || Math.max(1, page - 1), results: [] });
+            return { status: true, developers: Developers, current_page: page,
+                total_pages: global.__maratonTotalPages || Math.max(1, page - 1), results: [] };
         }
-        const out = { status: true, developers: Developers, current_page: page,
+        return { status: true, developers: Developers, current_page: page,
             total_pages: global.__maratonTotalPages || Math.ceil(srcTotalM / 2),
             results: (await dropAdult(mergedM)).slice(0, 50) };
-        __cacheSet(ck, out);
-        res.json(out);
-    } catch (err) {
-        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
-    }
-});
+    });
+}
 
 // Detail sumber baru: slug tv13 302-redirect ke nontondrama, jadi detail
 // langsung diambil di tv1.nontondrama.vip (getNontondramaDetail).
@@ -3060,13 +3093,8 @@ app.get("/series/nontondrama/:slug/stream", async (req, res) => {
 
 app.get("/series/genres", async (_, res) => {
     try {
-        // TTL 6-12 jam (8 Des, kesepakatan Muse+Hermes) — dulu tanpa cache.
-        const hit = __cacheGet("series-genres", 9 * 3600 * 1000);
-        if (hit) return res.json(hit);
-        const genres = await getGenresSeries();
-        const out = { status: true, developers: Developers, results: genres };
-        __cacheSet("series-genres", out);
-        return res.json(out);
+        return res.json(await cachedListing("series-genres", 9 * 3600 * 1000, async () =>
+            ({ status: true, developers: Developers, results: await getGenresSeries() })));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -3077,8 +3105,7 @@ app.get("/series/genre/:genre", async (req, res) => {
         const page = validPage(req, res);
         if (page === null) return;
         const ck = "series-genre:" + req.params.genre + ":" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
+        return res.json(await cachedListing(ck, 3600000, async () => {
         const r = await getSeriesByGenre(req.params.genre, page);
         let items = await dropAdult(r.series);
         let total_pages = r.total_pages;
@@ -3089,9 +3116,8 @@ app.get("/series/genre/:genre", async (req, res) => {
             items = await dropAdult((g.movies || []).filter((m) => m && m.is_series));
             total_pages = g.total_pages;
         }
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: items };
-        __cacheSet(ck, out);
-        res.json(out);
+        return { status: true, developers: Developers, current_page: page, total_pages, results: items };
+        }, { cacheEmpty: true }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -3099,12 +3125,8 @@ app.get("/series/genre/:genre", async (req, res) => {
 
 app.get("/series/countries", async (_, res) => {
     try {
-        const hit = __cacheGet("series-countries", 9 * 3600 * 1000);
-        if (hit) return res.json(hit);
-        const countries = await getCountriesSeries();
-        const out = { status: true, developers: Developers, results: countries };
-        __cacheSet("series-countries", out);
-        return res.json(out);
+        return res.json(await cachedListing("series-countries", 9 * 3600 * 1000, async () =>
+            ({ status: true, developers: Developers, results: await getCountriesSeries() })));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -3116,12 +3138,10 @@ app.get("/series/country/:country", async (req, res) => {
         if (page === null) return;
         const scountry = COUNTRY_ALIAS[String(req.params.country).toLowerCase()] || req.params.country;
         const ck = "series-country:" + scountry + ":" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
-        const { total_pages, series } = await getSeriesByCountry(scountry, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
-        __cacheSet(ck, out);
-        res.json(out);
+        res.json(await cachedListing(ck, 3600000, async () => {
+            const { total_pages, series } = await getSeriesByCountry(scountry, page);
+            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
+        }, { cacheEmpty: true }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -3129,12 +3149,8 @@ app.get("/series/country/:country", async (req, res) => {
 
 app.get("/series/years", async (_, res) => {
     try {
-        const hit = __cacheGet("series-years", 9 * 3600 * 1000);
-        if (hit) return res.json(hit);
-        const years = await getYearsSeries();
-        const out = { status: true, developers: Developers, results: years };
-        __cacheSet("series-years", out);
-        return res.json(out);
+        return res.json(await cachedListing("series-years", 9 * 3600 * 1000, async () =>
+            ({ status: true, developers: Developers, results: await getYearsSeries() })));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -3145,12 +3161,10 @@ app.get("/series/year/:year", async (req, res) => {
         const page = validPage(req, res);
         if (page === null) return;
         const ck = "series-year:" + req.params.year + ":" + page;
-        const hit = __cacheGet(ck, 1800000);
-        if (hit) return res.json(hit);
-        const { total_pages, series } = await getSeriesByYears(req.params.year, page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
-        __cacheSet(ck, out);
-        res.json(out);
+        res.json(await cachedListing(ck, 3600000, async () => {
+            const { total_pages, series } = await getSeriesByYears(req.params.year, page);
+            return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
+        }, { cacheEmpty: true }));
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
     }
@@ -3159,25 +3173,17 @@ app.get("/series/year/:year", async (req, res) => {
 // featured/updated/latest isinya sama (latestSeries): satu cache bersama
 // + dedupe request bersamaan, supaya dua section beranda tidak scrape
 // halaman yang sama dua kali saat dingin (terukur ~3 dtk/halaman dingin).
-const __seriesLatestInflight = new Map();
 async function seriesLatestCached(page) {
-    const ck = "series-latest:" + page;
-    const hit = __cacheGet(ck, 1800000);
-    if (hit) return hit;
-    if (__seriesLatestInflight.has(ck)) return __seriesLatestInflight.get(ck);
-    const job = (async () => {
+    return cachedListing("series-latest:" + page, 1800000, async () => {
         const { total_pages, series } = await latestSeries(page);
-        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
-        __cacheSet(ck, out);
-        return out;
-    })();
-    __seriesLatestInflight.set(ck, job);
-    try { return await job; } finally { __seriesLatestInflight.delete(ck); }
+        return { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
+    }, { cacheEmpty: true });
 }
 async function seriesPool50(page, sortRating) {
     const ck = (sortRating ? "series-featured50:" : "series-updated50:") + page;
-    const hit = __cacheGet(ck, 1800000);
-    if (hit) return hit;
+    return cachedListing(ck, 1800000, () => seriesPool50Load(page, sortRating));
+}
+async function seriesPool50Load(page, sortRating) {
     const srcPages = [];
     for (let i = 0; i < 10; i++) srcPages.push((page - 1) * 10 + 1 + i);
     const settled = await Promise.allSettled(srcPages.map((sp) => seriesLatestCached(sp)));
@@ -3203,11 +3209,9 @@ async function seriesPool50(page, sortRating) {
     const totalPages = global.__seriesPoolSrcTotal
         ? Math.max(1, Math.ceil(global.__seriesPoolSrcTotal / 10)) : page;
     if (sortRating) items.sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0));
-    const out = { status: true, developers: Developers, current_page: page,
+    return { status: true, developers: Developers, current_page: page,
         total_pages: totalPages,
         results: items.slice(0, 50) };
-    if (out.results.length) __cacheSet(ck, out);
-    return out;
 }
 for (const route of ["/series/latest", "/series/featured", "/series/updated"]) {
     app.get(route, async (req, res) => {
@@ -3399,24 +3403,37 @@ app.use((err, req, res, next) => {
     res.status(err.status || 500).json({ status: false, message: "Terjadi kesalahan di server, coba lagi nanti" });
 });
 
-// Prewarm ringan baris beranda (mode API saja): latest/featured/
-// updated/maraton halaman 1 tiap 25 mnt, 1 worker bergiliran.
-// Negara TIDAK dipanaskan massal (verifikasi detail per film berat,
-// prewarm 46 negara terbukti bikin 500/timeout 30 Des malam).
+// Prewarm prioritas (mode API saja, 30 Des 2026 malam): endpoint beranda
+// halaman 1 + daftar statis tiap 12 mnt (sebelum TTL 30 mnt habis),
+// 1 worker berurutan dengan jeda, lewat loader cache yang sama (dulu
+// latestMovies langsung TIDAK mengisi cache route). SWR membuat prewarm
+// ini jaring pengaman sesudah redeploy, bukan satu-satunya pertahanan.
+// Negara/genre/tahun per item TIDAK dipanaskan massal (verifikasi detail
+// per film berat, prewarm 46 negara terbukti bikin 500/timeout).
 if (!UI_PROXY_ONLY) {
     let prewarming = false;
     const runPrewarm = async () => {
         if (prewarming) return; prewarming = true;
         try {
             for (const job of [
-                () => latestMovies(1).then((r) => dropAdult(r.movies)),
+                () => loadLatest(1),
                 () => seriesPool50(1, true),
                 () => seriesPool50(1, false),
-            ]) { try { await job(); } catch (e) {} }
+                () => loadMaraton(1),
+                () => cachedListing("genres", 9 * 3600 * 1000, async () =>
+                    ({ status: true, developers: Developers, results: await getGenresMovies() })),
+                () => cachedListing("years", 9 * 3600 * 1000, async () =>
+                    ({ status: true, developers: Developers, results: await getYearsMovies() })),
+                () => cachedListing("countries", 9 * 3600 * 1000, async () =>
+                    ({ status: true, developers: Developers, results: COUNTRIES_CANON })),
+            ]) {
+                try { await job(); } catch (e) {}
+                await new Promise((r) => setTimeout(r, 1000));
+            }
         } finally { prewarming = false; }
     };
     setTimeout(runPrewarm, 5000).unref();
-    setInterval(runPrewarm, 25 * 60 * 1000).unref();
+    setInterval(runPrewarm, 12 * 60 * 1000).unref();
 }
 
 // Start server
