@@ -3001,9 +3001,16 @@ app.get("/series/maraton-drakor", async (req, res) => {
                 if (m && m.slug && !seenM.has(m.slug)) { seenM.add(m.slug); mergedM.push(m); }
             }
         }
-        if (!mergedM.length && r1.status === "rejected") throw r1.reason;
+        // Total konkret: ingat total terbesar yang pernah terbukti; halaman
+        // lewat ujung balas 200 kosong (bukan 500) dengan total itu.
+        if (srcTotalM) global.__maratonTotalPages = Math.max(global.__maratonTotalPages || 0, Math.ceil(srcTotalM / 2));
+        if (!mergedM.length) {
+            if (page === 1 && r1.status === "rejected") throw r1.reason;
+            return res.json({ status: true, developers: Developers, current_page: page,
+                total_pages: global.__maratonTotalPages || Math.max(1, page - 1), results: [] });
+        }
         const out = { status: true, developers: Developers, current_page: page,
-            total_pages: srcTotalM ? Math.ceil(srcTotalM / 2) : page,
+            total_pages: global.__maratonTotalPages || Math.ceil(srcTotalM / 2),
             results: (await dropAdult(mergedM)).slice(0, 50) };
         __cacheSet(ck, out);
         res.json(out);
@@ -3182,9 +3189,22 @@ async function seriesPool50(page, sortRating) {
             if (m && m.slug && !seen.has(m.slug)) { seen.add(m.slug); items.push(m); }
         }
     }
+    // Total konkret: total_pages sumber berubah tergantung halaman yang
+    // ditanya (hal.1 bilang 51, hal.60 bilang 91) sehingga pager UI
+    // membengkak di tengah. Halaman 1 probe satu halaman sumber jauh
+    // untuk tahu total sebenarnya; total terbesar diingat sesudahnya.
+    if (page === 1 && srcTotal > 10) {
+        try {
+            const probe = await seriesLatestCached(srcTotal + 9);
+            if (probe && (probe.results || []).length) srcTotal = Math.max(srcTotal, probe.total_pages || 0);
+        } catch (e) { /* probe gagal: pakai total yang ada */ }
+    }
+    if (srcTotal) global.__seriesPoolSrcTotal = Math.max(global.__seriesPoolSrcTotal || 0, srcTotal);
+    const totalPages = global.__seriesPoolSrcTotal
+        ? Math.max(1, Math.ceil(global.__seriesPoolSrcTotal / 10)) : page;
     if (sortRating) items.sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0));
     const out = { status: true, developers: Developers, current_page: page,
-        total_pages: srcTotal ? Math.max(1, Math.ceil(srcTotal / 10)) : page,
+        total_pages: totalPages,
         results: items.slice(0, 50) };
     if (out.results.length) __cacheSet(ck, out);
     return out;
