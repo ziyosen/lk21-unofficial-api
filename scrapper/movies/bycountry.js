@@ -150,7 +150,18 @@ async function getMovieByCountry(countryid, page = 1) {
     if (listingInflight.has(key)) return listingInflight.get(key);
     const job = (async () => {
         try {
-            const { total_pages, movies: bersih } = await fetchCountryPage(countryid, p);
+            let { total_pages, movies: bersih } = await fetchCountryPage(countryid, p).catch(async (e) => {
+                // Kegagalan base sesaat (Swedia hal.8 500 di HP Bos,
+                // sesudahnya 200 isi 13): coba sekali lagi sebelum
+                // menyerah, jangan langsung 500 ke pengguna.
+                await new Promise((r) => setTimeout(r, 1500));
+                return fetchCountryPage(countryid, p);
+            });
+            if (!bersih.length && p > 1) {
+                await new Promise((r) => setTimeout(r, 1500));
+                const ulang = await fetchCountryPage(countryid, p).catch(() => null);
+                if (ulang && ulang.movies.length) { total_pages = ulang.total_pages; bersih = ulang.movies; }
+            }
             /* Pagination konkret (30 Des 2026, Bos: Swedia tertulis 8
                halaman, pencet 8 gagal 500): total_pages sumber adalah
                nilai terbesar semua base/pola dan halaman ujung bisa
