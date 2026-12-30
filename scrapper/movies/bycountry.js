@@ -100,19 +100,57 @@ const listingCache = new Map(); // country:page -> { ts, val }
 const listingInflight = new Map();
 const LISTING_TTL = 30 * 60 * 1000;
 
+/* Batas halaman konkret per negara: total_pages sumber bisa
+   mengiklankan halaman ujung yang kosong sesudah filter (Swedia
+   tertulis 14, isi hanya s.d. 11). Begitu halaman kosong/gagal
+   ditemukan, batasnya diingat dan total di semua halaman
+   dipotong ke batas itu. Halaman 1 memicu probe latar halaman
+   terakhir mundur sampai ketemu yang berisi, jadi kunjungan
+   berikut totalnya konkret tanpa memperlambat halaman 1. */
+const knownCap = new Map(); // country -> halaman terakhir berisi
+const capProbing = new Set();
+
+async function fetchCountryPage(countryid, p) {
+    const { total_pages, movies } = await fetchListingsMulti([
+        (base) => p > 1 ? `${base}country/${countryid}/page/${p}/` : `${base}country/${countryid}`,
+        (base) => p > 1 ? `${base}populer/type/movie/country/${countryid}/page/${p}` : `${base}populer/type/movie/country/${countryid}`,
+    ]);
+    const bersih = await filterNegaraUtama(movies, countryid);
+    return { total_pages, movies: bersih };
+}
+
+function probeCap(countryid, total) {
+    const id = String(countryid).toLowerCase();
+    if (!total || total <= 1 || capProbing.has(id)) return;
+    if (knownCap.has(id) && knownCap.get(id) <= total) return;
+    capProbing.add(id);
+    (async () => {
+        try {
+            for (let p = total; p > 1; p--) {
+                let isi = 0;
+                try { isi = (await fetchCountryPage(countryid, p)).movies.length; } catch (e) { isi = 0; }
+                if (isi) { knownCap.set(id, p); return; }
+                knownCap.set(id, p - 1);
+            }
+        } finally { capProbing.delete(id); }
+    })();
+}
+
+function applyCap(countryid, val) {
+    const cap = knownCap.get(String(countryid).toLowerCase());
+    if (cap && val.total_pages > cap) return { ...val, total_pages: cap };
+    return val;
+}
+
 async function getMovieByCountry(countryid, page = 1) {
     const p = Math.max(1, page);
     const key = String(countryid).toLowerCase() + ":" + p;
     const hit = listingCache.get(key);
-    if (hit && Date.now() - hit.ts < LISTING_TTL) return hit.val;
+    if (hit && Date.now() - hit.ts < LISTING_TTL) return applyCap(countryid, hit.val);
     if (listingInflight.has(key)) return listingInflight.get(key);
     const job = (async () => {
         try {
-            const { total_pages, movies } = await fetchListingsMulti([
-                (base) => p > 1 ? `${base}country/${countryid}/page/${p}/` : `${base}country/${countryid}`,
-                (base) => p > 1 ? `${base}populer/type/movie/country/${countryid}/page/${p}` : `${base}populer/type/movie/country/${countryid}`,
-            ]);
-            const bersih = await filterNegaraUtama(movies, countryid);
+            const { total_pages, movies: bersih } = await fetchCountryPage(countryid, p);
             /* Pagination konkret (30 Des 2026, Bos: Swedia tertulis 8
                halaman, pencet 8 gagal 500): total_pages sumber adalah
                nilai terbesar semua base/pola dan halaman ujung bisa
@@ -127,13 +165,23 @@ async function getMovieByCountry(countryid, page = 1) {
             const val = { total_pages: total, movies: bersih };
             // Hasil kosong bisa karena detail gagal sesaat; jangan
             // dikunci di cache, biar request berikut mencoba lagi.
-            if (bersih.length) listingCache.set(key, { ts: Date.now(), val });
-            return val;
+            if (bersih.length) {
+                listingCache.set(key, { ts: Date.now(), val });
+                const id = String(countryid).toLowerCase();
+                if (!knownCap.has(id) || knownCap.get(id) < p) knownCap.set(id, Math.max(knownCap.get(id) || 0, p));
+                if (p === 1) probeCap(countryid, total);
+            } else if (p > 1) {
+                knownCap.set(String(countryid).toLowerCase(), Math.min(knownCap.get(String(countryid).toLowerCase()) || p - 1, p - 1));
+            }
+            return applyCap(countryid, val);
         } catch (err) {
             /* Halaman ujung yang semua base-nya gagal/0 hasil bukan
                error 500 untuk pengguna: itu halaman lewat batas.
                Kembalikan kosong + total halaman-1 (Swedia hal.15). */
-            if (p > 1) return { total_pages: p - 1, movies: [] };
+            if (p > 1) {
+                knownCap.set(String(countryid).toLowerCase(), Math.min(knownCap.get(String(countryid).toLowerCase()) || p - 1, p - 1));
+                return { total_pages: p - 1, movies: [] };
+            }
             console.log("error: ", err.message);
             throw err;
         } finally {
