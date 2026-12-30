@@ -8,6 +8,30 @@ require("dotenv").config()
 const ADULT_SLUGS = new Set(["18", "adult", "semi", "semi-jepang", "semi-philippines", "semi-korea", "terlarang", "erotic"]);
 const ADULT_NAMES = new Set(["18+", "adult", "semi", "semi jepang", "semi philippines", "semi korea", "terlarang", "erotic"]);
 
+// Daftar genre umum kanonis (29, urutan menu kemarin + tambahan abjad).
+// Base sumber berubah-ubah: sebagian memakai label Indonesia (Aksi,
+// Komedi, Percintaan, dst.) dan sebagian label tag (Baper, Drakor,
+// Populer, dst.), dan slug Indonesia itu membalas 500 di listing genre.
+// Tanpa saringan ini daftar membengkak 29 -> 70 dan urutannya berubah
+// hanya karena base yang terjangkau berganti. Saring ke daftar ini saja.
+const CANONICAL_GENRES = [
+    ["Action", "action"], ["Adventure", "adventure"],
+    ["Animation", "animation"], ["Biography", "biography"],
+    ["Comedy", "comedy"], ["Crime", "crime"],
+    ["Documentary", "documentary"], ["Drama", "drama"],
+    ["Family", "family"], ["Fantasy", "fantasy"],
+    ["Film-Noir", "film-noir"], ["History", "history"],
+    ["Horror", "horror"], ["Music", "music"],
+    ["Musical", "musical"], ["Mystery", "mystery"],
+    ["Romance", "romance"], ["Sci-Fi", "sci-fi"],
+    ["Sport", "sport"], ["Thriller", "thriller"],
+    ["Western", "western"], ["Wrestling", "wrestling"],
+    ["Game-Show", "game-show"], ["Psychological", "psychological"],
+    ["Reality-TV", "reality-tv"], ["Short", "short"],
+    ["Supernatural", "supernatural"], ["Talk-Show", "talk"],
+    ["TV Movie", "tv-movie"],
+];
+
 function parseGenreLinks(html, base) {
     const $ = cheerio.load(html);
     const genres = [];
@@ -60,7 +84,10 @@ async function getGenresMovies() {
         }
     }
     extraGenres.sort((a, b) => a.name.localeCompare(b.name));
-    const genres = [...menuGenres, ...extraGenres];
+    const found = new Set([...menuGenres, ...extraGenres].map((g) => g.href));
+    const genres = CANONICAL_GENRES
+        .filter(([, href]) => found.has(href))
+        .map(([name, href]) => ({ name, href }));
     if (!genres.length) throw new Error("Genre tidak ditemukan di semua base");
     return genres;
 }
