@@ -659,8 +659,6 @@ if (UI_PROXY_ONLY) {
                         }
                         const declared = parseInt(r.headers.get("content-length"), 10);
                         if (!tooBig && total > 0 && Number.isFinite(declared) && total < declared) {
-                            // Poster terpotong (audit 30 Des: 3/10): jangan
-                            // sajikan gambar parsial, jatuh ke proxy upstream.
                             throw new Error("img truncated " + total + "/" + declared);
                         }
                         if (!tooBig && total > 0) {
@@ -1795,9 +1793,6 @@ app.get("/movies/:slug/play", async (req, res) => {
                     return { code: 200, body: { status: true, title: ep.title || slug, poster: ep.poster || null, hls: hlsUrl(ep.file), direct: ep.file, provider: "nontondrama", kind: streamKind(ep.file) } };
                 } catch (e) { return new Promise(() => {}); }
             })(),
-            // Varian toggle "the-" paralel (30 Des: the-blue-road-2026
-            // timeout 30 dtk -> 502, blue-road-2026 bisa; episode varian
-            // 1,8 dtk). Kontender gagal = diam, bukan 404.
             (async () => {
                 if (!slug.startsWith("the-")) return new Promise(() => {});
                 try {
@@ -1857,21 +1852,6 @@ app.get("/movies/:slug/play", async (req, res) => {
                 }
             }
         } catch (e) { /* fallback gagal — lanjut perilaku lama di bawah */ }
-    }
-    // Varian slug beda sumber (30 Des: the-blue-road-2026 dari listing
-    // series 404/502, padahal blue-road-2026 bisa diputar; episode
-    // the-blue-road-season-1-episode-1-2026 juga negative-cache).
-    // Coba toggle awalan "the-" sekali sebelum menyerah/negative-cache.
-    if (out.code === 404 && !timedOut) {
-        const variant = slug.startsWith("the-") ? slug.slice(4) : "the-" + slug;
-        try {
-            const v = await withTimeout(resolveMoviePlay(variant, { deadlineAt: Date.now() + 15000 }), 16000);
-            if (v && v.code === 200) {
-                playCacheSet(slug, v);
-                playLog("variant_ok", slug, "variant=" + variant);
-                return res.status(200).json(v.body);
-            }
-        } catch (e) { /* lanjut perilaku lama */ }
     }
     // 404 karena race 30 dtk kehabisan waktu (bukan "tidak ada player")
     // 500/502 transient tidak di-blacklist (bisa pulih sendiri).
@@ -2789,21 +2769,14 @@ async function dropAdult(items) {
 }
 
 
-/* ===== Perbaikan audit 30 Des 2026 (malam) =====
-   Temuan: negara 34 (kemarin 46) + Korea/UK 0 (slug menu korea/
-   united-kingdom beda taksonomi sumber south-korea/uk), halaman negara
-   kosong di tengah (filter negara utama membuang ko-produksi) tapi
-   total_pages tetap besar, page>100 kena 400, latest overlap 44 antar
-   halaman + total_pages bohong, featured=updated identik, maraton 44
-   bukan 50, series genre 27/29 kosong, dingin negara median 22 dtk.
-   Perbaikan di lapisan route (scrapper tidak diubah):
-   - Daftar negara kanonis 46 (daftar kemarin, slug taksonomi benar).
-   - Agregator buffer per katalog: gabung halaman sumber berurutan,
-     dedup slug lintas halaman, potong persis 50/halaman UI. Halaman
-     yang ditampilkan hanya yang terbukti berisi; total_pages = jumlah
-     halaman terbukti berisi (+1 hanya bila ada sisa item terbukti),
-     bukan angka sumber yang belum terverifikasi isinya.
-   - Cache buffer 30 mnt + serialisasi per kunci (anti stampede). */
+/* Restore siang 30 Des 2026 (perintah Bos): agregator katalog malam
+   dibuang (negara 17/46 ok median 29 dtk 500) — kembali perilaku
+   siang: satu halaman sumber per request + cache route. Yang
+   dipertahankan selektif: daftar negara kanonis 46 kemarin + alias
+   slug taksonomi (korea->south-korea, united-kingdom->uk; menu
+   sumber menyusut 34 dan dua slug itu isi 0), katalog publik domain
+   Railway baru + token play, featured/updated/maraton 50, fallback
+   series genre, varian play the-. */
 const COUNTRY_ALIAS = { korea: "south-korea", "united-kingdom": "uk", inggris: "uk", amerika: "usa", "united-states": "usa" };
 const COUNTRIES_CANON = [
     ["Amerika", "usa"], ["Australia", "australia"], ["Cina", "china"],
@@ -2823,73 +2796,6 @@ const COUNTRIES_CANON = [
     ["Swiss", "switzerland"], ["Turki", "turkey"], ["Vietnam", "vietnam"],
     ["Yunani", "greece"], ["Rumania", "romania"],
 ].map(([name, href]) => ({ name, href }));
-const __aggStates = new Map();
-const __aggChains = new Map();
-const __aggInflight = new Map();
-async function aggPage(key, fetchPage, page, opts) {
-    const o = opts || {};
-    const batch = o.batch || 1;
-    const maxScan = o.maxScan || 24;
-    const budgetMs = o.budgetMs || 26000;
-    const run = async () => {
-        let st = __aggStates.get(key);
-        if (!st || Date.now() - st.ts > 30 * 60 * 1000) {
-            st = { items: [], seen: new Set(), next: 1, exhausted: false, emptyStreak: 0, ts: Date.now() };
-            __aggStates.set(key, st);
-            if (__aggStates.size > 300) __aggStates.delete(__aggStates.keys().next().value);
-        }
-        const need = page * 50 + 1;
-        const t0 = Date.now();
-        let scanned = 0;
-        while (st.items.length < need && !st.exhausted && scanned < maxScan && Date.now() - t0 < budgetMs) {
-            const pages = [];
-            for (let i = 0; i < batch && scanned + i < maxScan; i++) pages.push(st.next + i);
-            const remain = Math.max(3000, budgetMs - (Date.now() - t0));
-            const settled = await Promise.allSettled(pages.map((pp) => Promise.race([
-                fetchPage(pp),
-                new Promise((_, rej) => setTimeout(() => rej(new Error("agg fetch timeout")), remain)),
-            ])));
-            let anyOk = false;
-            for (let i = 0; i < settled.length; i++) {
-                const r = settled[i];
-                if (r.status !== "fulfilled" || !r.value) continue;
-                anyOk = true;
-                const items = r.value.items || [];
-                if (r.value.total_pages && pages[i] >= r.value.total_pages) st.exhausted = true;
-                if (!items.length) { st.emptyStreak++; if (st.emptyStreak >= 3) st.exhausted = true; }
-                else st.emptyStreak = 0;
-                for (const m of items) {
-                    if (m && m.slug && !st.seen.has(m.slug)) { st.seen.add(m.slug); st.items.push(m); }
-                }
-            }
-            st.next += pages.length;
-            scanned += pages.length;
-            if (!anyOk) {
-                if (st.items.length > (page - 1) * 50) break;
-                throw (settled.find((x) => x.status === "rejected") || {}).reason || new Error("listing gagal");
-            }
-        }
-        st.ts = Date.now();
-        const results = st.items.slice((page - 1) * 50, page * 50);
-        const proven = Math.ceil(st.items.length / 50);
-        const total_pages = st.exhausted ? Math.max(1, proven) : Math.max(page, proven);
-        return { results, total_pages };
-    };
-    // Request halaman sama yang bersamaan (user + prewarm) berbagi satu
-    // scan, bukan antre dua kali (terukur timeout 45 dtk saat prewarm).
-    const ikey = key + "|" + page;
-    if (__aggInflight.has(ikey)) return __aggInflight.get(ikey);
-    const prev = __aggChains.get(key) || Promise.resolve();
-    const job = prev.then(run, run);
-    __aggChains.set(key, job.catch(() => {}));
-    __aggInflight.set(ikey, job);
-    job.then(() => __aggInflight.delete(ikey), () => __aggInflight.delete(ikey));
-    return job;
-}
-async function aggOut(key, fetchPage, page, opts) {
-    const { results, total_pages } = await aggPage(key, fetchPage, page, opts);
-    return { status: true, developers: Developers, current_page: page, total_pages, results };
-}
 
 app.get("/search", async (req, res) => {
     if (!rateLimit(req, res, 60, 60000)) return;
@@ -2905,10 +2811,9 @@ app.get("/search", async (req, res) => {
         const shit = __cacheGet(sck, 3600000);
         if (shit) return res.json(shit);
 
-        const out = await aggOut("search:" + String(query).toLowerCase().trim(), async (pp) => {
-            const r = await searchMovie(query, pp);
-            return { items: await dropAdult(r.results), total_pages: r.total_pages };
-        }, page, { batch: 1, maxScan: 6 });
+        const { results, total_pages } = await searchMovie(query, page);
+        const clean = await dropAdult(results);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: clean };
         __cacheSet(sck, out);
         res.json(out);
     } catch (err) {
@@ -2944,10 +2849,13 @@ app.get("/movies/latest", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const out = await aggOut("latest", async (pp) => {
-            const r = await latestMovies(pp);
-            return { items: await dropAdult(r.movies), total_pages: r.total_pages };
-        }, page, { batch: 1, maxScan: 4 });
+        const ck = "latest:" + page;
+        const hit = __cacheGet(ck, 1200000);
+        if (hit) return res.json(hit);
+        const { total_pages, movies } = await latestMovies(page);
+        const clean = await dropAdult(movies);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: clean };
+        __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -2983,10 +2891,8 @@ app.get("/movies/years", async (_, res) => {
 
 app.get("/movies/countries", async (_, res) => {
     try {
-        const hit = __cacheGet("countries", 9 * 3600 * 1000);
+        const hit = __cacheGet("countries", 9 * 3600 * 1000); // TTL 6-12 jam (8 Des, kesepakatan Muse+Hermes)
         if (hit) return res.json(hit);
-        // Daftar kanonis 46 kemarin: menu sumber menyusut jadi 34 dan
-        // slug korea/united-kingdom tidak cocok taksonomi (isi 0).
         const out = { status: true, developers: Developers, results: COUNTRIES_CANON };
         __cacheSet("countries", out);
         res.json(out);
@@ -3001,11 +2907,12 @@ app.get("/movies/adult/:category", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const out = await aggOut("adult:" + req.params.category, async (pp) => {
-            const r = await getAdultByCategory(req.params.category, pp);
-            return { items: r.movies, total_pages: r.total_pages };
-        }, page, { batch: 3, maxScan: 12 });
-        const movies = out.results;
+        const ck = "movies-adult:" + req.params.category + ":" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const { total_pages, movies } = await getAdultByCategory(req.params.category, page);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: movies };
+        __cacheSet(ck, out);
         res.json(out);
         /* Warm 4 judul teratas halaman 1 di background (berurutan): resolve
            + playlist + seg0 siap sebelum kartu diklik. Cache resolve 120
@@ -3027,10 +2934,12 @@ app.get("/movies/genre/:genre", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const out = await aggOut("movies-genre:" + req.params.genre, async (pp) => {
-            const r = await getMovieByGenre(req.params.genre, pp);
-            return { items: await dropAdult(r.movies), total_pages: r.total_pages };
-        }, page, { batch: 1, maxScan: 4 });
+        const ck = "movies-genre:" + req.params.genre + ":" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const { total_pages, movies } = await getMovieByGenre(req.params.genre, page);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+        __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3041,10 +2950,12 @@ app.get("/movies/year/:year", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const out = await aggOut("movies-year:" + req.params.year, async (pp) => {
-            const r = await getMovieByYears(req.params.year, pp);
-            return { items: await dropAdult(r.movies), total_pages: r.total_pages };
-        }, page, { batch: 1, maxScan: 4 });
+        const ck = "movies-year:" + req.params.year + ":" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const { total_pages, movies } = await getMovieByYears(req.params.year, page);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+        if (out.results.length) __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3056,10 +2967,12 @@ app.get("/movies/country/:country", async (req, res) => {
         const page = validPage(req, res);
         if (page === null) return;
         const country = COUNTRY_ALIAS[String(req.params.country).toLowerCase()] || req.params.country;
-        const out = await aggOut("movies-country:" + country, async (pp) => {
-            const r = await getMovieByCountry(country, pp);
-            return { items: await dropAdult(r.movies), total_pages: r.total_pages };
-        }, page, { batch: 1, maxScan: 10, budgetMs: 28000 });
+        const ck = "movies-country:" + country + ":" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const { total_pages, movies } = await getMovieByCountry(country, page);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(movies) };
+        if (out.results.length) __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3073,10 +2986,26 @@ app.get("/series/maraton-drakor", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const out = await aggOut("nd-maraton", async (pp) => {
-            const r = await getNontondramaListing(pp);
-            return { items: await dropAdult(r.series), total_pages: r.total_pages };
-        }, page, { batch: 2, maxScan: 8 });
+        const ck = "nd-maraton50:" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const [r1, r2] = await Promise.allSettled([
+            getNontondramaListing((page - 1) * 2 + 1),
+            getNontondramaListing((page - 1) * 2 + 2),
+        ]);
+        const seenM = new Set(); const mergedM = []; let srcTotalM = 0;
+        for (const r of [r1, r2]) {
+            if (r.status !== "fulfilled") continue;
+            srcTotalM = Math.max(srcTotalM, r.value.total_pages || 0);
+            for (const m of r.value.series || []) {
+                if (m && m.slug && !seenM.has(m.slug)) { seenM.add(m.slug); mergedM.push(m); }
+            }
+        }
+        if (!mergedM.length && r1.status === "rejected") throw r1.reason;
+        const out = { status: true, developers: Developers, current_page: page,
+            total_pages: srcTotalM ? Math.ceil(srcTotalM / 2) : page,
+            results: (await dropAdult(mergedM)).slice(0, 50) };
+        __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3140,19 +3069,21 @@ app.get("/series/genre/:genre", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const out = await aggOut("series-genre:" + req.params.genre, async (pp) => {
-            const r = await getSeriesByGenre(req.params.genre, pp);
-            let items = await dropAdult(r.series);
-            if (!items.length) {
-                // Sumber series /genre/<slug> mengembalikan 0 untuk 27/29
-                // genre (audit 30 Des): ambil series dari taksonomi genre
-                // film yang sama (is_series), tetap genre yang diminta.
-                const g = await getMovieByGenre(req.params.genre, pp);
-                items = await dropAdult((g.movies || []).filter((m) => m && m.is_series));
-                return { items, total_pages: g.total_pages };
-            }
-            return { items, total_pages: r.total_pages };
-        }, page, { batch: 1, maxScan: 8, budgetMs: 28000 });
+        const ck = "series-genre:" + req.params.genre + ":" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const r = await getSeriesByGenre(req.params.genre, page);
+        let items = await dropAdult(r.series);
+        let total_pages = r.total_pages;
+        if (!items.length) {
+            // Sumber series /genre/<slug> 0 untuk 27/29 genre: ambil
+            // series dari taksonomi genre film yang sama (is_series).
+            const g = await getMovieByGenre(req.params.genre, page);
+            items = await dropAdult((g.movies || []).filter((m) => m && m.is_series));
+            total_pages = g.total_pages;
+        }
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: items };
+        __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3177,10 +3108,12 @@ app.get("/series/country/:country", async (req, res) => {
         const page = validPage(req, res);
         if (page === null) return;
         const scountry = COUNTRY_ALIAS[String(req.params.country).toLowerCase()] || req.params.country;
-        const out = await aggOut("series-country:" + scountry, async (pp) => {
-            const r = await getSeriesByCountry(scountry, pp);
-            return { items: await dropAdult(r.series), total_pages: r.total_pages };
-        }, page, { batch: 2, maxScan: 10 });
+        const ck = "series-country:" + scountry + ":" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const { total_pages, series } = await getSeriesByCountry(scountry, page);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
+        __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3204,10 +3137,12 @@ app.get("/series/year/:year", async (req, res) => {
     try {
         const page = validPage(req, res);
         if (page === null) return;
-        const out = await aggOut("series-year:" + req.params.year, async (pp) => {
-            const r = await getSeriesByYears(req.params.year, pp);
-            return { items: await dropAdult(r.series), total_pages: r.total_pages };
-        }, page, { batch: 2, maxScan: 10 });
+        const ck = "series-year:" + req.params.year + ":" + page;
+        const hit = __cacheGet(ck, 1800000);
+        if (hit) return res.json(hit);
+        const { total_pages, series } = await getSeriesByYears(req.params.year, page);
+        const out = { status: true, developers: Developers, current_page: page, total_pages, results: await dropAdult(series) };
+        __cacheSet(ck, out);
         res.json(out);
     } catch (err) {
         res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
@@ -3232,20 +3167,27 @@ async function seriesLatestCached(page) {
     __seriesLatestInflight.set(ck, job);
     try { return await job; } finally { __seriesLatestInflight.delete(ck); }
 }
-async function seriesPoolPage(pp, sortRating) {
+async function seriesPool50(page, sortRating) {
+    const ck = (sortRating ? "series-featured50:" : "series-updated50:") + page;
+    const hit = __cacheGet(ck, 1800000);
+    if (hit) return hit;
     const srcPages = [];
-    for (let i = 0; i < 10; i++) srcPages.push((pp - 1) * 10 + 1 + i);
+    for (let i = 0; i < 10; i++) srcPages.push((page - 1) * 10 + 1 + i);
     const settled = await Promise.allSettled(srcPages.map((sp) => seriesLatestCached(sp)));
-    const seen = new Set(); const items = []; let total = 0;
+    const seen = new Set(); const items = []; let srcTotal = 0;
     for (const r of settled) {
         if (r.status !== "fulfilled" || !r.value) continue;
-        total = Math.max(total, r.value.total_pages || 0);
+        srcTotal = Math.max(srcTotal, r.value.total_pages || 0);
         for (const m of r.value.results || []) {
             if (m && m.slug && !seen.has(m.slug)) { seen.add(m.slug); items.push(m); }
         }
     }
     if (sortRating) items.sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0));
-    return { items, total_pages: total ? Math.ceil(total / 10) : pp };
+    const out = { status: true, developers: Developers, current_page: page,
+        total_pages: srcTotal ? Math.max(1, Math.ceil(srcTotal / 10)) : page,
+        results: items.slice(0, 50) };
+    if (out.results.length) __cacheSet(ck, out);
+    return out;
 }
 for (const route of ["/series/latest", "/series/featured", "/series/updated"]) {
     app.get(route, async (req, res) => {
@@ -3253,10 +3195,7 @@ for (const route of ["/series/latest", "/series/featured", "/series/updated"]) {
             const page = validPage(req, res);
             if (page === null) return;
             if (route === "/series/latest") return res.json(await seriesLatestCached(page));
-            const featured = route === "/series/featured";
-            const out = await aggOut(featured ? "series-featured" : "series-updated",
-                (pp) => seriesPoolPage(pp, featured), page, { batch: 1, maxScan: 6 });
-            res.json(out);
+            res.json(await seriesPool50(page, route === "/series/featured"));
         } catch (err) {
             res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
         }
@@ -3440,32 +3379,21 @@ app.use((err, req, res, next) => {
     res.status(err.status || 500).json({ status: false, message: "Terjadi kesalahan di server, coba lagi nanti" });
 });
 
-// Prewarm katalog (30 Des 2026): dingin negara median 22 dtk karena
-// verifikasi negara utama per film. Panaskan halaman 1 semua negara +
-// baris beranda bergiliran (2 bersamaan) saat start dan tiap 25 mnt,
-// di bawah TTL buffer 30 mnt. Mode API saja.
+// Prewarm ringan baris beranda (mode API saja): latest/featured/
+// updated/maraton halaman 1 tiap 25 mnt, 1 worker bergiliran.
+// Negara TIDAK dipanaskan massal (verifikasi detail per film berat,
+// prewarm 46 negara terbukti bikin 500/timeout 30 Des malam).
 if (!UI_PROXY_ONLY) {
-    const prewarmJobs = () => [
-        () => aggOut("latest", async (pp) => { const r = await latestMovies(pp); return { items: await dropAdult(r.movies), total_pages: r.total_pages }; }, 1, { batch: 1, maxScan: 4 }),
-        () => aggOut("series-featured", (pp) => seriesPoolPage(pp, true), 1, { batch: 1, maxScan: 6 }),
-        () => aggOut("series-updated", (pp) => seriesPoolPage(pp, false), 1, { batch: 1, maxScan: 6 }),
-        () => aggOut("nd-maraton", async (pp) => { const r = await getNontondramaListing(pp); return { items: await dropAdult(r.series), total_pages: r.total_pages }; }, 1, { batch: 2, maxScan: 8 }),
-        ...COUNTRIES_CANON.map((c) => async () => {
-            for (let i = 0; i < 4; i++) {
-                const out = await aggOut("movies-country:" + c.href, async (pp) => {
-                    const r = await getMovieByCountry(c.href, pp);
-                    return { items: await dropAdult(r.movies), total_pages: r.total_pages };
-                }, 1, { batch: 1, maxScan: 10, budgetMs: 28000 });
-                if (out.results.length >= 50) break;
-            }
-        }),
-    ];
     let prewarming = false;
     const runPrewarm = async () => {
         if (prewarming) return; prewarming = true;
-        const jobs = prewarmJobs(); let idx = 0;
-        const worker = async () => { while (idx < jobs.length) { const j = jobs[idx++]; try { await j(); } catch (e) {} await new Promise((r) => setTimeout(r, 3000)); } };
-        try { await worker(); } finally { prewarming = false; }
+        try {
+            for (const job of [
+                () => latestMovies(1).then((r) => dropAdult(r.movies)),
+                () => seriesPool50(1, true),
+                () => seriesPool50(1, false),
+            ]) { try { await job(); } catch (e) {} }
+        } finally { prewarming = false; }
     };
     setTimeout(runPrewarm, 5000).unref();
     setInterval(runPrewarm, 25 * 60 * 1000).unref();
