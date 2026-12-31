@@ -2998,10 +2998,30 @@ async function catalogPage(baseKey, page, ttlMs, makeLoader, opts) {
     }
 }
 
+// Paling fresh dulu (31 Des 2026, perintah Bos): Film Terbaru, Series
+// Update, Series Unggulan ambil yang paling fresh dari sumber. Urutan
+// sumber "latest" = baru ditambahkan, jadi film lama yang baru masuk
+// katalog bisa nongol di atas. Urut tahun rilis terbaru dulu, urutan
+// sumber asli jadi penentu seri (stabil); Unggulan seri tahun sama
+// diurut rating. Isi/pagination tidak berubah, hanya urutan.
+function freshFirst(items, ratingTie) {
+    return (items || []).map((m, i) => [m, i]).sort((a, b) => {
+        const ya = parseInt(a[0] && a[0].year, 10) || 0;
+        const yb = parseInt(b[0] && b[0].year, 10) || 0;
+        if (yb !== ya) return yb - ya;
+        if (ratingTie) {
+            const ra = parseFloat(a[0] && a[0].rating) || 0;
+            const rb = parseFloat(b[0] && b[0].rating) || 0;
+            if (rb !== ra) return rb - ra;
+        }
+        return a[1] - b[1];
+    }).map((x) => x[0]);
+}
+
 async function loadLatest(page) {
-    return catalogPage("latest", page, 1800000, (p) => async () => {
+    return catalogPage("latest-fresh", page, 1800000, (p) => async () => {
         const { total_pages, movies } = await latestMovies(p);
-        return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(movies) };
+        return { status: true, developers: Developers, current_page: p, total_pages, results: freshFirst(await dropAdult(movies)) };
     });
 }
 app.get("/movies/latest", async (req, res) => {
@@ -3278,13 +3298,13 @@ async function seriesLatestCached(page) {
     }, { cacheEmpty: true });
 }
 async function seriesPool50(page, sortRating) {
-    return catalogPage(sortRating ? "series-featured50" : "series-updated50",
+    return catalogPage(sortRating ? "series-featured50-fresh" : "series-updated50-fresh",
         page, 1800000, (p) => () => seriesPool50Load(p, sortRating));
 }
 async function seriesLatestPage(page) {
-    return catalogPage("series-latest", page, 1800000, (p) => async () => {
+    return catalogPage("series-latest-fresh", page, 1800000, (p) => async () => {
         const { total_pages, series } = await latestSeries(p);
-        return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(series) };
+        return { status: true, developers: Developers, current_page: p, total_pages, results: freshFirst(await dropAdult(series)) };
     }, { cacheEmpty: true });
 }
 async function seriesPool50Load(page, sortRating) {
@@ -3312,10 +3332,10 @@ async function seriesPool50Load(page, sortRating) {
     if (srcTotal) global.__seriesPoolSrcTotal = Math.max(global.__seriesPoolSrcTotal || 0, srcTotal);
     const totalPages = global.__seriesPoolSrcTotal
         ? Math.max(1, Math.ceil(global.__seriesPoolSrcTotal / 10)) : page;
-    if (sortRating) items.sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0));
+    const ordered = freshFirst(items, sortRating);
     return { status: true, developers: Developers, current_page: page,
         total_pages: totalPages,
-        results: items.slice(0, 50) };
+        results: ordered.slice(0, 50) };
 }
 for (const route of ["/series/latest", "/series/featured", "/series/updated"]) {
     app.get(route, async (req, res) => {
