@@ -55,6 +55,7 @@ const {
     getMovieByYears,
     searchMovie,
     latestMovies,
+    populerMovies,
     streamMovies
 } = require("./scrapper/movies");
 
@@ -3034,6 +3035,26 @@ app.get("/movies/latest", async (req, res) => {
     }
 });
 
+/* Film Populer (1 Jan 2027, perintah Bos): /movies/populer dari
+   tv.lk21online.de/populer / mirror resmi lk21official, urutan
+   populer sumber dipertahankan (tanpa freshFirst), dewasa disaring
+   dropAdult seperti listing umum lain. */
+async function loadPopuler(page) {
+    return catalogPage("movies-populer", page, 1800000, (p) => async () => {
+        const { total_pages, movies } = await populerMovies(p);
+        return { status: true, developers: Developers, current_page: p, total_pages, results: await dropAdult(movies) };
+    });
+}
+app.get("/movies/populer", async (req, res) => {
+    try {
+        const page = validPage(req, res);
+        if (page === null) return;
+        res.json(await loadPopuler(page));
+    } catch (err) {
+        res.status(500).json({ status: false, developers: Developers, message: "Terjadi kesalahan di server, coba lagi nanti" });
+    }
+});
+
 app.get("/movies/genres", async (_, res) => {
     try {
         // TTL 6-12 jam (8 Des): daftar genre nyaris tak pernah berubah.
@@ -3541,6 +3562,7 @@ if (!UI_PROXY_ONLY) {
         try {
             for (const job of [
                 () => loadLatest(1),
+                () => loadPopuler(1),
                 () => seriesPool50(1, true),
                 () => seriesPool50(1, false),
                 () => loadMaraton(1),

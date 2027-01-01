@@ -9,5 +9,6 @@ module.exports = {
     getMovieByYears: require("./byyears").getMovieByYears,
     searchMovie: require("./search").searchMovie,
     latestMovies: require("./latest").latestMovies,
+    populerMovies: require("./populer").populerMovies,
     streamMovies: require("./stream").streamMovies
 };
