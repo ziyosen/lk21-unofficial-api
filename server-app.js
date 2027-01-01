@@ -534,7 +534,7 @@ if (!UI_PROXY_ONLY) {
     // route play/stream/detail/hls/img tetap wajib token server-ke-server
     // lewat proxy UI, jadi token tidak bocor dan jalur putar tetap terkunci.
     const PUBLIC_CATALOG = [
-        /^\/search$/, /^\/movies\/(latest|genres|years|countries)$/,
+        /^\/search$/, /^\/movies\/(latest|populer|genres|years|countries)$/,
         /^\/movies\/(genre|year|country|adult)\/[A-Za-z0-9_-]+$/,
         /^\/series\/(maraton-drakor|genres|countries|years|latest|featured|updated)$/,
         /^\/series\/(genre|year|country)\/[A-Za-z0-9_-]+$/,
@@ -548,7 +548,7 @@ if (!UI_PROXY_ONLY) {
     });
 }
 const API_PROXY_ALLOW = [
-    /^\/search$/, /^\/movies\/(latest|genres|years|countries)$/,
+    /^\/search$/, /^\/movies\/(latest|populer|genres|years|countries)$/,
     /^\/movies\/(genre|year|country|adult)\/[A-Za-z0-9_-]+$/,
     /^\/movies\/[A-Za-z0-9_-]+\/(play|stream)$/,
     /^\/series\/(maraton-drakor|genres|countries|years|latest|featured|updated)$/,
